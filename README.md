@@ -12,3 +12,15 @@ remote publication, LVGL, display/touch drivers or hosted BLE integration.
 Hardware capacities, controllers and interoperability remain unverified.
 
 See `docs/reports/P1_PREFLIGHT_REPORT.md` for preserved G0 recovery evidence.
+
+With the accepted ESP-IDF environment activated, run each command separately
+and stop on a nonzero exit:
+
+```powershell
+idf.py -B build-p4 set-target esp32p4
+idf.py -B build-p4 build
+```
+
+This is a compile-only 16 MB flash profile based on unverified vendor capacity.
+No PSRAM or physical communications are required. Never execute a flash command.
+SDK Kconfig notices are recorded in stage reports rather than repaired in SDK.

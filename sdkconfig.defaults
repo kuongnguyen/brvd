@@ -1,0 +1,5 @@
+# Compile-only vendor-expected flash capacity; physical hardware is unverified.
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+# Offline foundation does not require or claim PSRAM.
+CONFIG_COMPILER_CXX_EXCEPTIONS=n
+CONFIG_COMPILER_CXX_RTTI=n
