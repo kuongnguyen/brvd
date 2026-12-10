@@ -20,7 +20,7 @@ panels and simulated status. No AI imagery or stretched reference pixels.
 | RPM region | 16,60,232,266 | arc 32,84,200,200; ENGINE; value; RPM; scale endpoints 0/8K; state |
 | Speed region | 248,60,304,266 | digits 248,102,304,130; km/h 248,240,304,30; source/state 248,290,304,22 |
 | Coolant region | 552,60,232,266 | arc 568,84,200,200; COOLANT; value; °C; scale endpoints 40/140; state |
-| Throttle tile | 16,340,248,100 | title at +14,+12; value at +14,+37; %; state; bar +14,+86,220,4 |
+| Throttle tile | 16,340,248,100 | title at +14,+12; value at +14,+37; %; state y417; bar +14,+94,220,4 |
 | Voltage tile | 276,340,248,100 | ECU VOLTAGE; value V; control module voltage (not battery terminals) |
 | Trip tile | 536,340,248,100 | TRIP; -- km; NOT IMPLEMENTED |
 | Footer | 16,448,768,32 | OFFLINE SIMULATION / TRIP NOT IMPLEMENTED |
@@ -52,6 +52,9 @@ named BRVD Numeric, retains Montserrat authors/SIL OFL 1.1 notice; no new font o
 converter package. Derived line height 130. Native metrics and extreme-value
 captures must verify 255, --, 16384, -40, 215, 100%, 65.5 V without clipping.
 No change to original source precision; RPM 16383.75 displays 16384.
+Lower status captions use Montserrat 14. U3 measured a 15px line for the initially
+probed 12px font in a 14px box; the final throttle status uses 14px font in a
+156×17 box at y417, and bar y434, avoiding clipping and improving legibility.
 
 ## State/format contract
 
