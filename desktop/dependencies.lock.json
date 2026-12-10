@@ -1,0 +1,30 @@
+[
+  {
+    "name": "lvgl",
+    "version": "9.4.0",
+    "commit": "c016f72d4c125098287be5e83c0f1abed4706ee5",
+    "url": "https://github.com/lvgl/lvgl/archive/c016f72d4c125098287be5e83c0f1abed4706ee5.tar.gz",
+    "final_url": "https://codeload.github.com/lvgl/lvgl/tar.gz/c016f72d4c125098287be5e83c0f1abed4706ee5",
+    "archive": "D:\\BRV-Dashboard\\Repository\\build-p17-deps\\downloads\\lvgl-c016f72.tar.gz",
+    "sha256": "e3440909b82bd6683fa632323169678181a41ab7b76acb2df1b038ecf90d5894",
+    "archive_bytes": 93424995,
+    "source": "D:\\BRV-Dashboard\\Repository\\build-p17-deps\\src\\lvgl-9.4.0",
+    "entries": 5123,
+    "expanded_bytes": 165615269
+  },
+  {
+    "name": "SDL",
+    "version": "2.32.10",
+    "commit": "5d249570393f7a37e037abf22cd6012a4cc56a71",
+    "url": "https://github.com/libsdl-org/SDL/archive/5d249570393f7a37e037abf22cd6012a4cc56a71.tar.gz",
+    "archive": "D:\\BRV-Dashboard\\Repository\\build-p17-deps\\downloads\\SDL-5d24957.tar.gz",
+    "sha256": "10f1194f8d2e4a73ca1c7c553b3189d0b68ab9ef3544e8d2a268e4429456b373",
+    "archive_bytes": 7890728,
+    "source": "D:\\BRV-Dashboard\\Repository\\build-p17-deps\\src\\SDL-2.32.10",
+    "entries": 2147,
+    "omitted_android_aliases": {
+      "SDL-5d249570393f7a37e037abf22cd6012a4cc56a71/android-project-ant/AndroidManifest.xml": "../android-project/app/src/main/AndroidManifest.xml",
+      "SDL-5d249570393f7a37e037abf22cd6012a4cc56a71/android-project-ant/src": "../android-project/app/src/main/java"
+    }
+  }
+]
