@@ -27,4 +27,38 @@ U2 shell: Escape or X closes orderly; fixed logical 800×480 RGB565. CLI
 lossless .ppm. --auto-exit-ms <n> supports bounded tests; --require-driver
 windows or dummy asserts the backend. Headless uses process-only
 SDL_VIDEODRIVER=dummy with the same LVGL view and official SDL driver.
-The U2 shell is not the RC1 dashboard. No flashing or physical vehicle transport.
+The retained brvd_shell executable is the U2 shell; brvd_initial_view is the U3
+empty-state probe. brvd_desktop is the shared dashboard connected to actual
+P1.5 typed scenario snapshots. No flashing or physical vehicle transport.
+
+## Simulator controls and captures
+
+1–9 select S01–S09; 0 selects S10. Space toggles play/pause, R restarts the
+current scenario, N pauses and advances one recorded pipeline snapshot, C saves
+current RGB565 plus full snapshot JSON; Escape/X closes. Scenario/step/play
+state and shortcuts appear in the Windows title, outside the 800×480 canvas.
+Source labels inside the canvas always remain SIMULATED / BLE OFF / OBD MOCK.
+
+Each select/restart invokes the original scenario pipeline through an optional
+typed observer, bounded to 64 snapshots (actual maximum measured 19). The
+desktop replays those parser/decoder/telemetry results at 500ms per recorded
+step. This is presentation time, not ECU polling. Fake time is each original
+snapshot's monotonic timestamp; pause freezes the selected simulation instant,
+with no wall-clock aging or interpolation. Switching/restarting resets to the
+new actual initial snapshot. Original assertions/check counts/signatures stay
+unchanged. No trace-text parsing or independent simulator is used.
+
+```powershell
+& ./desktop/Run.ps1 -EmulatorArgs @('--scenario','S03')
+# Offline all-frame capture using the same LVGL view:
+$env:SDL_VIDEODRIVER='dummy'
+./build-desktop-p17/brvd_desktop.exe --captures build-desktop-p17-evidence/pipeline-captures
+& 'C:/Espressif/tools/python/v6.1.1/venv/Scripts/python.exe' -B tools/p17-captures.py build-desktop-p17-evidence/pipeline-captures
+```
+
+`capture-manifest.json` records per-frame scenario/step/fake time/events, exact
+source values/validity/status/history, presentation strings, dimensions, RGB565
+stride, file hashes and renderer pin. U3 fixture captures are separate from
+actual pipeline captures. S01 intentionally leaves unrequested coolant/voltage
+unavailable; S07 restores only speed/RPM. They must not be filled with RC0 values.
+Trip remains -- km. ECU VOLTAGE is control-module voltage, not terminal voltage.

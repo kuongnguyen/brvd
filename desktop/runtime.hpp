@@ -19,6 +19,7 @@ struct Host {
     bool pump();
     bool capture(const std::string& prefix) const;
     const char* driver() const;
+    void title(const std::string& value);
     static std::uint32_t now();
 private:
     double flush_started_=0;

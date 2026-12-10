@@ -35,5 +35,6 @@ void Host::render(){lv_refr_now(display);}
 bool Host::pump(){if(!lv_is_initialized() || !lv_display_get_next(nullptr))return false;lv_timer_handler();return !quit && lv_is_initialized() && lv_display_get_next(nullptr);}
 bool Host::capture(const std::string& prefix) const {if(!valid || frames==0)return false;std::ofstream file(prefix+".rgb565",std::ios::binary);file.write(reinterpret_cast<const char*>(pixels.data()),bytes);return file.good();}
 const char* Host::driver() const {return SDL_GetCurrentVideoDriver();}
+void Host::title(const std::string& value){lv_sdl_window_set_title(display,value.c_str());}
 std::uint32_t Host::now(){return SDL_GetTicks();}
 }

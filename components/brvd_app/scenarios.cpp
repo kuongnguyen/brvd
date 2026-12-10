@@ -13,11 +13,14 @@ struct Run {
     ScenarioResult result{true, 0, 14695981039346656037ULL};
     std::string_view id;
     ILogger* logger;
-    Run(std::string_view scenario, ILogger* trace) noexcept : id(scenario), logger(trace) {
+    IScenarioObserver* observer;
+    Run(std::string_view scenario, ILogger* trace, IScenarioObserver* output) noexcept : id(scenario), logger(trace), observer(output) {
         check(app.initialize() == Status::Ok); check(app.start() == Status::Ok);
+        observe("initial");
     }
     ~Run() { app.shutdown(); }
     void check(bool condition) noexcept { ++result.checks; result.passed = result.passed && condition; }
+    void observe(std::string_view event) noexcept { if(observer) observer->on_snapshot(app.snapshot(), event); }
     void hash(std::uint64_t value) noexcept {
         for (unsigned i = 0; i < 8; ++i) { result.signature ^= (value >> (8 * i)) & 255; result.signature *= 1099511628211ULL; }
     }
@@ -27,6 +30,7 @@ struct Run {
         check(value.validity == Validity::Valid && value.has_history && std::abs(value.value - expected) < 1e-9);
     }
     void record(std::string_view request, Status status) noexcept {
+        observe(request);
         const auto snapshot = app.snapshot();
         hash(clock.now()); hash(static_cast<std::uint64_t>(status)); hash(static_cast<std::uint64_t>(snapshot.connection));
         hash(snapshot.supported_pids); hash(static_cast<std::uint64_t>(snapshot.supported_validity));
@@ -70,11 +74,11 @@ struct Run {
     }
 };
 }
-ScenarioResult run_scenario(std::string_view id, ILogger* trace) noexcept {
+static ScenarioResult run_scenario_impl(std::string_view id, ILogger* trace, IScenarioObserver* observer) noexcept {
     bool known = false;
     for (auto allowed : kScenarioIds) known = known || id == allowed;
     if (!known) return {};
-    Run run(id, trace);
+    Run run(id, trace, observer);
     SyntheticValues values;
     if (id == "S01") {
         constexpr std::array<std::uint8_t, 3> speeds{20, 35, 10}, throttles{20, 80, 10};
@@ -108,6 +112,7 @@ ScenarioResult run_scenario(std::string_view id, ILogger* trace) noexcept {
         run.check(run.transport.set_plan(plan) == Status::Ok); run.transact("010D", Status::Timeout);
         run.check(run.clock.now() == 1500); run.check(run.clock.advance(499));
         run.check(run.signal(SignalId::Speed).validity == Validity::Valid);
+        run.observe("freshness_1999");
         run.check(run.clock.advance(1));
         run.check(run.signal(SignalId::Speed).validity == Validity::Stale);
         run.check(run.signal(SignalId::Rpm).validity == Validity::Valid);
@@ -117,6 +122,7 @@ ScenarioResult run_scenario(std::string_view id, ILogger* trace) noexcept {
         if (id == "S07") {
             run.check(run.app.recover() == Status::Ok && run.app.start() == Status::Ok);
             for (const auto& value : run.app.snapshot().signals) run.check(value.validity == Validity::Unavailable);
+            run.observe("reconnect");
             run.transact("010D"); run.measurement(SignalId::Speed, 0);
             run.check(run.signal(SignalId::Rpm).validity == Validity::Unavailable);
             run.transact("010C"); run.measurement(SignalId::Rpm, 800);
@@ -163,5 +169,11 @@ ScenarioResult run_scenario(std::string_view id, ILogger* trace) noexcept {
         run.check(run.app.snapshot().supported_pids == 0xffffffff);
     }
     return run.result;
+}
+ScenarioResult run_scenario(std::string_view id, ILogger* trace) noexcept {
+    return run_scenario_impl(id, trace, nullptr);
+}
+ScenarioResult run_scenario_observed(std::string_view id, IScenarioObserver& observer, ILogger* trace) noexcept {
+    return run_scenario_impl(id, trace, &observer);
 }
 }
