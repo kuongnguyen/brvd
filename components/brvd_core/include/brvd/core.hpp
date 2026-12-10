@@ -7,7 +7,7 @@ namespace brvd {
 using Millis = std::uint64_t;
 enum class Status { Ok, InvalidRequest, Disconnected, Busy, NoResponse, Timeout,
                     InvalidResponse, Overflow, Unsupported, WrongTransaction,
-                    WrongState, Exhausted };
+                    WrongState, Exhausted, NoData, Stopped, UnableToConnect };
 enum class LifecycleState { Uninitialized, Initializing, Ready, Running, Degraded, Stopped, Failed };
 enum class Validity { Unavailable, Valid, Stale, Invalid };
 enum class Connection { Disconnected, Connected };

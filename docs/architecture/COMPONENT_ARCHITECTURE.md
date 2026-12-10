@@ -6,7 +6,8 @@ returns immutable expected metadata; it initializes no hardware. `brvd_platform`
 provides portable clock/log interfaces and FakeClock; its separate esp_clock.cpp
 adapts ESP-IDF esp_timer. `brvd_obd` depends on core and defines the bounded
 transport boundary and exact request selector. `brvd_telemetry` depends on core
-and owns typed snapshots, initially unavailable. `brvd_simulator` depends on OBD
+and OBD's decoded-data contract and owns typed snapshots, initially unavailable.
+`brvd_simulator` depends on OBD
 and clock interfaces and implements only synthetic responses. `brvd_app` depends
 on these boundaries and owns orchestration. There is no reverse dependency.
 
@@ -34,4 +35,6 @@ Transport has one transaction and bounded ResponseChunk (256 bytes), no queue.
 No dynamic production allocation, hidden mutable globals or second task is used.
 The board descriptor is immutable. All operations are synchronous on one caller
 thread; there is no concurrent access contract. Shutdown cancels pending work and
-marks signals unavailable. Parser/decoder/freshness/scenarios follow in P1.5.
+marks signals unavailable. P1.5 completes parser/decoder, independent freshness
+and portable scenario orchestration in brvd_app/scenarios.cpp; simulator does
+not depend back on app, so the dependency graph remains acyclic.

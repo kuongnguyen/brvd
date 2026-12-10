@@ -24,8 +24,20 @@ void run_firmware() noexcept {
         application.shutdown();
         return;
     }
+    std::size_t next_pid = 0;
+    unsigned ticks = 0;
     while (application.state() == LifecycleState::Running) {
-        if (application.tick() != Status::Ok) break;
+        if (!application.pending()) {
+            application.request(request_text(Request{kAllowedPids[next_pid]}));
+            next_pid = (next_pid + 1) % kAllowedPids.size();
+        }
+        application.tick();
+        if (++ticks % 10 == 0) {
+            const auto snapshot = application.snapshot();
+            const auto& speed = snapshot.signals[static_cast<std::size_t>(SignalId::Speed)];
+            ESP_LOGI("BRVD", "SIMULATED connection=%s speed_status=%s value=%.2f (current only if Valid)",
+                snapshot.connection == Connection::Connected ? "Connected" : "Disconnected", name(speed.validity), speed.value);
+        }
         vTaskDelay(pdMS_TO_TICKS(100));
     }
     application.shutdown();
