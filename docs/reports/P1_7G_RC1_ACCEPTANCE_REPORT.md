@@ -1,15 +1,16 @@
 # P1.7G / U6 RC1 technical acceptance candidate
 
-**TECHNICAL CANDIDATE PASS / OWNER VISUAL REVIEW PENDING.**
+**TECHNICAL ACCEPTANCE PASS / OWNER VISUAL ACCEPTANCE PASS.**
 BRVD 0.1.0, 2026-12-10. U0–U5 mandatory technical checks pass. This report
-freezes a local review candidate; it does not grant visual/production or hardware
-acceptance. Stop for owner review. P2 and physical integration remain excluded.
+records the owner-approved visual score and decision for the frozen local RC1.
+Hardware acceptance remains pending. P2 and physical integration remain excluded.
 
 Final tested source commit, preceding this acceptance documentation commit:
 `c7077fe50f6e476b6cb01e21fbef5c67d1e84a5d`.
 Branch: `feature/p1-7-drive-focus-p4-emulator`.
-The final documentation commit hash and postcommit clean/fsck results are printed
-in the terminal; this report does not attempt to contain its own commit hash.
+This owner closeout is a later documentation-only checkpoint. The actual final
+commit and postcommit clean/fsck results are recorded in the terminal evidence;
+this report does not attempt to contain its own commit hash.
 
 ## Gates and preserved checkpoints
 
@@ -21,7 +22,7 @@ in the terminal; this report does not attempt to contain its own commit hash.
 | U3 / P1.7D | PASS; 4/4 shared UI plus 3/3 shell regression; actual text bounds and fixed objects. Recovered existing commit 2fe917e without duplicating it. |
 | U4 / P1.7E | PASS; actual pipeline typed observer, ten unchanged signatures, playback controls and state checks. Checkpoint 9008dbb. |
 | U5 / P1.7F | PASS; 41/41 desktop, separate 25/25 fresh foundation, ten scenarios, 105 final captures, dynamic benchmark, verified ten-minute Windows run and clean P4. Source checkpoint c7077fe. |
-| U6 / P1.7G | TECHNICAL CANDIDATE PASS, subject to documented terminal postcommit checks; owner visual review pending. |
+| U6 / P1.7G | TECHNICAL ACCEPTANCE PASS; owner visual acceptance PASS, 87/100; hardware remains unverified. |
 
 Baseline foundation branch remains
 `feature/p1-development-foundation` at
@@ -125,34 +126,34 @@ bytes, factory space remaining 869200 bytes; bootloader 23104 with 1472 bytes
 remaining. KI-005 memory-category warning and KI-006 bootloader headroom retain
 their accepted qualifications. Compile-only P4 success is not device runtime.
 
-## Owner visual review checklist
+## Owner visual review and recorded acceptance
 
 The owner confirmed GUI visibility and Escape closure in prior checks, then
 reported “Các thao tác hoạt động, hiển thị rõ” for integrated interaction.
-This is recorded as observed usability, not final visual acceptance or a score.
-Automation could not observe the desktop because its trusted Node helper failed;
-the authorized owner-assisted verification procedure was used transparently.
+The owner subsequently reviewed and explicitly accepted the frozen RC1 visuals.
+The owner supplied the category scores below; this numerical score and the
+acceptance decision are separate records. Acceptance is the owner's explicit
+authorization, not a threshold inferred from the score. The score is calculated
+against the original RC1 rubric (layout 25, typography 20, gauge geometry 20,
+color 15, readability/state presentation 15, finishing details 5).
 
 Review the frozen executable and fifteen minimum images identified in F against
 the RC0 design language and adapted 800 x 480 design contract:
 
-- [ ] Layout (25): balanced 800 x 480 composition, dominant centered speed,
-  RPM/coolant arcs and lower telemetry panels, no clipping/overlap at native 1x.
-- [ ] Typography (20): readable hierarchy/units/status, acceptable derived numeric
-  font softness, minus/degree/decimal/dash glyphs and extreme-value widths.
-- [ ] Gauge geometry (20): simple arcs, truthful unclamped numeric extremes,
-  illustrative scales only, neutral missing/stale sweeps.
-- [ ] Colors (15): approved dark/cyan palette and restrained amber data status;
-  no unsupported vehicle warning thresholds.
-- [ ] Legibility/state handling (15): valid zero vs --, independent stale signals,
-  disconnect/reconnect/partial recovery, SIMULATED and BLE OFF on every frame.
-- [ ] Detail (5): panel alignment, borders, footer, explicit OBD MOCK,
-  ECU VOLTAGE label, Trip -- km / NOT IMPLEMENTED.
-- [ ] Record owner scores/comments against this exact source/binary/manifest.
-- [ ] Record a separate explicit accept/revise decision for the visual baseline.
+- [x] Layout: **22/25**.
+- [x] Typography: **15/20**.
+- [x] Gauge geometry: **19/20**.
+- [x] Color: **13/15**.
+- [x] Readability and state presentation: **14/15**.
+- [x] Finishing details: **4/5**.
 
-Total rubric: 100. **Visual fidelity score: NOT SCORED.** No >=90% claim.
-**Owner visual acceptance: PENDING.** Technical checks do not replace it.
+**Official owner visual score: 87/100.** Arithmetic: 22 + 15 + 19 + 13 + 14 + 4 = 87.
+**Owner visual acceptance decision: ACCEPTED**, recorded separately from the
+numeric score under the owner's explicit closeout authorization. The typography
+score is the lowest category and is recorded as the **primary candidate for
+future visual refinement**. No additional UI changes are included in this RC1
+closeout. The 87/100 score does not revoke or replace the owner's explicit
+acceptance decision.
 
 ## Remaining limitations and stop
 
@@ -166,8 +167,11 @@ integration, flash, vehicle communication, trip computation or P2 work occurred.
 The approved LVGL/SDL acquisition and scoped execution approvals were used;
 no global toolchain/configuration/ACL/security changes or extra dependency.
 The observer is the explicitly permitted minimal additive foundation seam.
-Known qualifications: derived bitmap font softness for owner review; unavailable
-desktop automation handled through owner evidence; KI-005/006 unchanged.
+Known qualifications: derived bitmap font softness, with typography the primary
+candidate for future refinement; unavailable desktop automation was handled
+through owner-assisted evidence; KI-005/006 unchanged.
 
-Next authorized action: **STOP for owner visual review** of this local RC1.
+Final disposition: **P1.7 RC1 CLOSED** with technical acceptance PASS and owner
+visual acceptance PASS (87/100). No additional UI change is authorized by this
+closeout.
 No merge, push, tag, publish/release, flash, physical communication or P2/P3.
