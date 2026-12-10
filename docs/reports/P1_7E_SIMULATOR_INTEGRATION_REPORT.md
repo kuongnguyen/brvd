@@ -2,7 +2,7 @@
 
 U4 PASS. Only foundation changes: optional typed observer in scenarios.hpp/.cpp.
 Original `run_scenario(id, ILogger*)` symbol/behavior remains; its implementation
-delegates to the same orchestration with observer=null. New observed overload
+delegates to the same orchestration with observer=null. New observed entry point
 receives snapshots from the original Application/FakeClock/SimulatedObdTransport
 and parser/decoder/Telemetry, before existing trace records. Initial, reconnect
 and 1999ms samples are observer-only, without adding assertions or hash inputs.

@@ -18,7 +18,7 @@ panels and simulated status. No AI imagery or stretched reference pixels.
 |---|---|---|
 | Status strip | 0,0,800,48 | BRVD; SIMULATED; BLE OFF; OBD MOCK |
 | RPM region | 16,60,232,266 | arc 32,84,200,200; ENGINE; value; RPM; scale endpoints 0/8K; state |
-| Speed region | 248,60,304,266 | digits 248,102,304,130; km/h 248,240,304,30; source/state 248,290,304,22 |
+| Speed region | 248,60,304,266 | digits 248,102,304,130; km/h 248,240,304,30; state 248,274,304,22; mock connection 248,302,304,22 |
 | Coolant region | 552,60,232,266 | arc 568,84,200,200; COOLANT; value; °C; scale endpoints 40/140; state |
 | Throttle tile | 16,340,248,100 | title at +14,+12; value at +14,+37; %; state y417; bar +14,+94,220,4 |
 | Voltage tile | 276,340,248,100 | ECU VOLTAGE; value V; control module voltage (not battery terminals) |

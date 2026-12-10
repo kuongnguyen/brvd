@@ -28,13 +28,14 @@ double percentile(std::vector<double> v,double fraction){if(v.empty())return 0;s
 }
 int main(int argc,char** argv){try{
     std::string prefix="build-desktop-p17/dashboard",directory,required_driver,metrics="build-desktop-p17/benchmark.json";
-    unsigned duration=0,benchmark_seconds=0,smoke_seconds=0;std::size_t selected=0;
+    unsigned duration=0,benchmark_seconds=0,smoke_seconds=0;std::size_t selected=0,initial_step=0;
     for(int i=1;i<argc;++i){std::string arg=argv[i];auto value=[&](){if(i+1>=argc)throw std::runtime_error("Argument value required");return std::string(argv[++i]);};
-        if(arg=="--capture")prefix=value();else if(arg=="--captures")directory=value();else if(arg=="--auto-exit-ms")duration=std::stoul(value());else if(arg=="--benchmark-seconds")benchmark_seconds=std::stoul(value());else if(arg=="--smoke-seconds")smoke_seconds=std::stoul(value());else if(arg=="--metrics")metrics=value();else if(arg=="--require-driver")required_driver=value();
+        if(arg=="--capture")prefix=value();else if(arg=="--captures")directory=value();else if(arg=="--step")initial_step=std::stoul(value());else if(arg=="--auto-exit-ms")duration=std::stoul(value());else if(arg=="--benchmark-seconds")benchmark_seconds=std::stoul(value());else if(arg=="--smoke-seconds")smoke_seconds=std::stoul(value());else if(arg=="--metrics")metrics=value();else if(arg=="--require-driver")required_driver=value();
         else if(arg=="--scenario"){auto id=value();bool found=false;for(std::size_t j=0;j<10;++j)if(id==brvd::kScenarioIds[j]){selected=j;found=true;}if(!found)throw std::runtime_error("Only S01-S10 allowed");}else return 2;
     }
     Host host;if(!required_driver.empty() && required_driver!=host.driver())throw std::runtime_error("Unexpected video driver");
     brvd::ui::View view(lv_screen_active());Playback p;p.select(selected,host.now());
+    if(initial_step>=p.frames.count)throw std::runtime_error("Recorded step out of bounds");p.index=initial_step;
     if(!directory.empty()){
         std::filesystem::create_directories(directory);unsigned captures=0;
         for(std::size_t scenario=0;scenario<10;++scenario){p.select(scenario,host.now());for(std::size_t j=0;j<p.frames.count;++j){

@@ -49,7 +49,7 @@ new actual initial snapshot. Original assertions/check counts/signatures stay
 unchanged. No trace-text parsing or independent simulator is used.
 
 ```powershell
-& ./desktop/Run.ps1 -EmulatorArgs @('--scenario','S03')
+& ./desktop/Run.ps1 -EmulatorArgs @('--scenario','S03','--step','18')
 # Offline all-frame capture using the same LVGL view:
 $env:SDL_VIDEODRIVER='dummy'
 ./build-desktop-p17/brvd_desktop.exe --captures build-desktop-p17-evidence/pipeline-captures
@@ -62,3 +62,37 @@ stride, file hashes and renderer pin. U3 fixture captures are separate from
 actual pipeline captures. S01 intentionally leaves unrequested coolant/voltage
 unavailable; S07 restores only speed/RPM. They must not be filled with RC0 values.
 Trip remains -- km. ECU VOLTAGE is control-module voltage, not terminal voltage.
+
+## Reproduce technical checks
+
+```powershell
+& ./tools/p17-clean-checks.ps1 -Action Native
+& ./tools/p17-clean-checks.ps1 -Action Desktop
+& ./tools/p17-clean-checks.ps1 -Action P4Target
+& ./tools/p17-clean-checks.ps1 -Action P4Clean
+& ./tools/p17-clean-checks.ps1 -Action P4Build
+& ./tools/p17-clean-checks.ps1 -Action P4Size
+# These commands preserve existing evidence and stop if their output paths exist.
+# For a later run use separately reviewed/new build/log paths, never clean accepted builds.
+& ./tools/audit-p17-foundation.ps1 -FirmwareBuild build-p4-p17-final -NativeBuild build-host-p17-final
+& 'C:/Espressif/tools/python/v6.1.1/venv/Scripts/python.exe' -B tools/p17-verify-deps.py
+& 'C:/Espressif/tools/python/v6.1.1/venv/Scripts/python.exe' -B tools/p17-verify-evidence.py
+& ./tools/p17-runtime-smoke.ps1 -RunLabel new-review
+```
+
+The runtime check cycles all actual scenarios for 600 seconds and auto-closes.
+Do not close it early; memory CSV and explicit native exit code are recorded.
+Dynamic benchmark (actual Windows driver; no headless override):
+
+```powershell
+Remove-Item Env:SDL_VIDEODRIVER -ErrorAction SilentlyContinue
+./build-desktop-p17/brvd_desktop.exe --scenario S03 --step 18 --capture build-desktop-p17/review-start --benchmark-seconds 10 --metrics build-desktop-p17/review-benchmark.json --require-driver windows
+```
+
+Benchmark forces full redraw while advancing actual pipeline snapshots and includes
+framebuffer-copy/bounds-check overhead. FPS is render/present-call throughput,
+not physical monitor refresh or P4 FPS. No VSync/monitor scanout measurement.
+The primary accepted executable is build-desktop-p17/brvd_desktop.exe; independent
+clean rebuild is build-desktop-p17-clean/brvd_desktop.exe. Runtime dependencies
+remain the existing UCRT64 DLLs listed above. Final source/artifact hashes,
+UI01–UI14 evidence, limitations and owner review checklist are in P1_7F/G reports.

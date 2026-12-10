@@ -39,3 +39,7 @@ Launch/runtime/offline rebuild instructions: desktop/README.md. No new dependenc
 or system installation. Original six accepted reports hash-match; foundation
 inputs unchanged. This shell is minimal readiness UI, not a claimed RC1 dashboard.
 Proceed U3. No benchmark/hardware runtime/final visual acceptance claimed here.
+
+The hashes above describe the U2 milestone build. The final integrated entry
+point remains brvd_desktop.exe; the retained shell is now brvd_shell.exe. Final
+integrated executable/clean-rebuild hashes and launch checks are in U5/U6 evidence.
