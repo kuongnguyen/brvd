@@ -578,3 +578,33 @@ All functional G0 checks passed, subject to verified probe cleanup below. esp32p
 ### G0 final acceptance
 
 Probe cleanup verified: only the two files created by R4 and their now-empty directory were removed; repository restored to report-only state, Git absent. Prior report prefix preserved byte-for-byte. **G0 PASS.** Proceed to P1.3 under existing stage authorization. Native probe: 1 executed, 1 passed; production host tests 0 executed; regression groups 0/20; scenarios 0/10; G1-G4 not yet run.
+
+---
+
+### R4 implementation closeout - P1.6 precommit evidence (2026-12-10)
+
+G0 remains PASS under the scoped approved execution conditions recorded above.
+P1.3 and P1.4 passed and were locally committed; P1.5 passed 25/25 native tests
+including all ten scenarios and the P4 firmware build. Tested final production
+source commit: `79751d6392ef29bc0358a07249d16227dfead1c0`.
+
+P1.6 used new repository-local acceptance directories. Native configure/build/
+CTest exited 0: 25 executed, 25 passed, 0 failed, 0 skipped; separate S01-S10
+runner passed. P4 set-target, verified fullclean, build and size each exited 0.
+Final firmware is 179376 bytes; bootloader 23104 bytes, remaining space 1472
+bytes (about 6%). Size warning persists: `WARNING: cannot assign memory region
+sram_seg to chip memory type`. No runtime memory/hardware claim follows.
+
+The complete results, R01-R20 mapping, scenarios, command/exit evidence, hashes,
+resource limitations and safety audit are in P1_6_GLOBAL_REGRESSION_REPORT.md
+and P1_6_FOUNDATION_ACCEPTANCE_REPORT.md. Final G4 requires the subsequent local
+acceptance commit and postcommit branch/HEAD/fsck/clean-tree checks; its actual
+hash/status is reported in terminal output, never embedded into its own commit.
+
+All earlier report bytes, including original/R2/R3 and the full R4 recovery
+append, are retained. Default execution helper/ownership issues encountered
+following Git initialization were handled only with scoped approved execution
+and per-command trust for this verified repository; see PF-003 in P1.3 report.
+No global trust, ACL, security policy, antivirus, installation, permanent PATH,
+sandbox protection, SDK source or unrelated project was changed. No merge,
+push, tag, release, firmware flash, physical communication or P1.7 work occurred.

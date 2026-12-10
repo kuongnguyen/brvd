@@ -41,3 +41,20 @@ Stop after each failed command. Scenarios accept only S01-S10, --all or
 `--`. See `docs/contracts/SIMULATOR_SCENARIOS.md` and the other protocol/model
 contracts. No production polling rate, ECU capability or safety threshold is
 inferred from synthetic fixtures. `VERSION` supplies both native and SDK builds.
+
+P1.6 acceptance uses fresh ignored `build-host-acceptance` and
+`build-p4-acceptance` directories. The P4 configuration explicitly places
+SDKCONFIG at `D:/BRV-Dashboard/Repository/build-p4-acceptance/sdkconfig` and
+passes IDF_TARGET=esp32p4 after fullclean. Clean only a verified repository-local
+generated build owned by this project; never clean accepted external sandboxes.
+Run `idf.py ... set-target`, `fullclean`, `build`, and `size` separately, checking
+each exit. Host acceptance uses the same native configure/build/test commands
+with the fresh directory name, plus CTest JUnit XML and scenario trace output.
+
+After those executions, `./tools/audit-foundation.ps1` reads their evidence and
+checks branch/main integrity, tracked inputs, versions, effective dialects,
+component graph, test/scenario completeness, safety patterns, report prefix,
+partition/bootloader capacity, ELF and artifact hashes. It does not run builds,
+flash, change Git/OS settings or independently replace test execution. Acceptance
+reports record actual commands/results and limitations; raw build files remain
+ignored. P1.7 needs a later authorization and is not implemented here.
