@@ -1,0 +1,5 @@
+idf_component_register(SRCS "core.cpp" INCLUDE_DIRS "include")
+configure_file("${PROJECT_DIR}/config/version.hpp.in" "${CMAKE_CURRENT_BINARY_DIR}/generated/brvd/version_generated.hpp" @ONLY)
+target_include_directories(${COMPONENT_LIB} PUBLIC "${CMAKE_CURRENT_BINARY_DIR}/generated")
+include("${PROJECT_DIR}/config/cpp17.cmake")
+brvd_cpp17(${COMPONENT_LIB})

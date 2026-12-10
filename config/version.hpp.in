@@ -1,0 +1,2 @@
+#pragma once
+#define BRVD_VERSION "@PROJECT_VER@"
