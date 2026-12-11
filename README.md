@@ -7,9 +7,16 @@ offline synthetic diagnostics; it never replaces the original instrument cluster
 `VERSION` is the sole application version authority. Development uses ESP-IDF
 6.1.1, RISC-V GCC 15.2.0 and Windows MSYS2 UCRT64 GCC 16.2.0.
 
-Work is authorized through P1.6 only. No physical communication, flashing,
-remote publication, LVGL, display/touch drivers or hosted BLE integration.
-Hardware capacities, controllers and interoperability remain unverified.
+P1.6 foundation acceptance and P1.7 Drive Focus RC1 acceptance are complete.
+P1.7 passed technical and owner visual acceptance. The Windows LVGL desktop
+emulator runs Drive Focus with the offline simulator and its ten synthetic
+scenarios. See the [emulator guide](desktop/README.md) and the
+[P1.7 acceptance record](docs/reports/P1_7G_RC1_ACCEPTANCE_REPORT.md).
+
+Physical hardware remains unverified, including ESP32-P4 runtime, display and
+touch, adapter and vehicle interoperability, and on-device performance and
+stability. Physical communication, flashing, display and touch drivers,
+hosted BLE integration, and remote publication remain outside the accepted scope.
 
 See `docs/reports/P1_PREFLIGHT_REPORT.md` for preserved G0 recovery evidence.
 
@@ -57,4 +64,4 @@ component graph, test/scenario completeness, safety patterns, report prefix,
 partition/bootloader capacity, ELF and artifact hashes. It does not run builds,
 flash, change Git/OS settings or independently replace test execution. Acceptance
 reports record actual commands/results and limitations; raw build files remain
-ignored. P1.7 needs a later authorization and is not implemented here.
+ignored.

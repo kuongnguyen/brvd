@@ -12,3 +12,12 @@ require separate review. No source value is claimed to be actual vehicle data;
 speed is not certified to replace the original instrument cluster.
 
 No remote publication, merge, tag or release is authorized. P1.7 is excluded.
+
+## P1.7 scope addendum
+
+The P1.7 exclusion above applies to the original P1.3–P1.6 scope. P1.7 Drive
+Focus RC1 acceptance covers the Windows LVGL desktop emulator and offline
+simulator. Telemetry remains synthetic and explicitly SIMULATED. All existing
+safety restrictions and the simulated request allowlist continue to apply.
+Physical hardware and vehicle interoperability remain unverified. BRVD remains
+supplementary to the original instrument cluster.
