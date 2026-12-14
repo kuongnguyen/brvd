@@ -218,3 +218,73 @@ full erase, eFuse/C6 operation, source change, repeated native tests or Git
 publication occurred. Branch/HEAD remain `feature/p2-hardware-bringup` /
 `2bd3b6d066fc7964fe9c8d0057cbc53c0a81a1ca`; accepted diagnostic changes remain
 uncommitted, with this README acceptance append only. P2.3 awaits owner acceptance.
+
+## P2.3 RC1 LCD and touch acceptance — 2026-12-14
+
+**PASS — P2.3 LCD & TOUCH BRING-UP COMPLETE.** G0-G7 and DT01-DT12 passed.
+Owner confirmed correct colors, geometry and landscape orientation, all five
+touch targets and Counter, and successful operation again after one actual
+power-off/power-on cycle. No physical acceptance is inferred from build evidence.
+
+P2.2 checkpoint: `ab125ea7b370bceedbb80bbc37d7990e20eaf564`,
+`feat(brvd): complete P2.2 hardware bring-up and physical acceptance`.
+P2.3 uses the same branch and version 0.1.0. Build/flash/monitor inherited the
+accepted process-local IDF v6.1.1 environment with `IDF_TOOLS_PATH=C:/Espressif`.
+Dedicated build: `build-p23-rc1`, option `BRVD_DISPLAY_TOUCH_DIAGNOSTIC=ON`.
+Native regression ran once: 26/26 PASS (25 existing checks plus mapping/bounds).
+Final configuration, dependency isolation, image headers and diff checks passed.
+
+Pinned drivers: ST7701 2.0.3, GT911 1.2.2, touch base 1.2.1; transitive
+cmake_utilities 0.5.3 is locked in `dependencies.lock`. LVGL remains the accepted
+9.4.0 source used by desktop. No esp_lvgl_port or optional graphics acceleration.
+Vendor panel commands match the accepted reference table exactly.
+
+Display: native 480x800, logical 800x480 RGB565; two 500 Mbps DSI lanes, VC0;
+LDO3 at 2500 mV, reset GPIO5, backlight GPIO23 at 5 kHz/10-bit/50% after panel
+readiness. Requested pixel clock 34 MHz; IDF reported 34.29 MHz with compensated
+horizontal front porch 47 and total 581 (back/pulse 42/12). Vertical back/pulse/front
+remain 8/2/166. CPU software rotation uses two driver-owned PSRAM framebuffers
+and one full LVGL draw buffer; reuse waits for framebuffer completion.
+GT911 responded at 0x5D on I2C1, SDA7/SCL8, 100 kHz, product ID `39 31 31`.
+GPIO21/22 remain undriven. Touch maps `x=raw_y`, `y=479-raw_x`, rejects out-of-bounds
+input and reports press/release; all five inset targets acknowledge on click/release.
+
+| Accepted image | Offset | Bytes |
+|---|---|---:|
+| Bootloader | `0x2000` | 23,232 |
+| Partition table | `0x8000` | 3,072 |
+| Application | `0x10000` | 587,376 |
+
+All three images were flashed on owner authorization and hash-verified by esptool;
+erase ranges were only `0x2000-0x7FFF`, `0x8000-0x8FFF`, `0x10000-0x9FFFF`.
+Bootloader headroom 1,344 bytes; app headroom 461,200 bytes in its 1 MiB partition.
+Silicon limits remain 301-399, flash DIO/80 MHz/16 MiB, PSRAM HEX/200 MHz/32 MiB,
+USB Serial/JTAG console; no instruction/rodata XIP. No rebuild during physical tests.
+Application SHA256: `85238EF2F15324F52659EB34E5B2D854F88C6DAEA03B4CCA8DD2294F1E07A141`.
+
+Runtime observation: 354.18 seconds, 353 heartbeats, maximum heartbeat gap 1060 ms;
+198 matched presses/releases, target mask 0x1F, Counter 20. Free heap stayed exactly
+448524 bytes internal and 31247176 bytes external. No panic, watchdog, unexpected
+reboot, allocation failure or progressive heap loss; input counts remained unchanged
+during the final hands-off interval. Owner confirmed no persistent visual corruption.
+Cold boot: USB removal/reconnection observed, new diagnostic identity at console
+14:06:41, all five colors and LVGL readiness captured; all targets and Counter passed
+again, with 12 matched presses/releases and Counter 1. Heartbeats continued through
+90 seconds uptime with the same free heaps and no failure markers. The initial
+controlled software reset was for log capture and is not counted as the cold boot.
+
+Raw evidence: `build-p23-rc1/p23-runtime-stability.log` and `p23-cold-boot.log`
+(both ignored). Nonblocking limitations: Boya generic flash driver warning persists;
+LCD ID readback `FF FF FF` does not independently identify the controller, although
+the source-derived ST7701 configuration passed owner visual acceptance. IDF pixel
+clock compensation above was accepted through the functional display checks.
+
+Changes: root/main CMake selection; `main/display_main.cpp`; `config/sdkconfig.p23.defaults`;
+`diagnostics/brvd_display/` board adapter, panel data, mapping, LVGL diagnostic and
+component manifest; dependency lock; host mapping test/CMake; this README record.
+Normal application, emulator, simulator, Drive Focus and P2.2 diagnostic sources
+remain unchanged. P2.2 recovery images retain accepted hashes; factory backup is
+preserved. No recovery, C6/network/OBD operation, full erase or security change occurred.
+Monitor closed with the P2.3 diagnostic left running. P2.3 changes remain uncommitted;
+main/remote refs unchanged. No merge, push, tag or publication. Await owner acceptance
+before any P2.3 final checkpoint or P2.4 work.
