@@ -13,14 +13,27 @@ emulator runs Drive Focus with the offline simulator and its ten synthetic
 scenarios. See the [emulator guide](desktop/README.md) and the
 [P1.7 acceptance record](docs/reports/P1_7G_RC1_ACCEPTANCE_REPORT.md).
 
-Physical hardware remains unverified, including ESP32-P4 runtime, display and
-touch, adapter and vehicle interoperability, and on-device performance and
-stability. Physical communication, flashing, display and touch drivers,
-hosted BLE integration, and remote publication remain outside the accepted scope.
+P2.2-P2.4 acceptance covers physical P4 boot/memory, LCD/touch and offline
+Drive Focus operation within the recorded runtime windows. Vehicle/adapter
+interoperability, wireless connectivity and longer endurance remain unverified.
+BRVD remains supplementary to the original instrument cluster.
+
+## Current roadmap
+
+| Stage | Status |
+|---|---|
+| P2.2 hardware bring-up | ACCEPTED & CLOSED |
+| P2.3 LCD/touch bring-up | ACCEPTED & CLOSED |
+| P2.4 RC1 firmware integration | ACCEPTED & CLOSED; checkpoint `p2.4-rc1-accepted` |
+| P2.5.1 and later phases | PENDING; not started, require owner authorization |
+
+Historical records below retain their stage-time dispositions. The current
+roadmap and latest acceptance entry supersede earlier pending-status statements.
 
 See `docs/reports/P1_PREFLIGHT_REPORT.md` for preserved G0 recovery evidence.
 
-With the accepted ESP-IDF environment activated, run each command separately
+For the historical compile-only foundation profile, activate the accepted
+ESP-IDF environment and run each command separately
 and stop on a nonzero exit:
 
 ```powershell
@@ -288,3 +301,96 @@ preserved. No recovery, C6/network/OBD operation, full erase or security change 
 Monitor closed with the P2.3 diagnostic left running. P2.3 changes remain uncommitted;
 main/remote refs unchanged. No merge, push, tag or publication. Await owner acceptance
 before any P2.3 final checkpoint or P2.4 work.
+
+## P2.4 RC1 acceptance and closeout — 2026-12-14
+
+**P2.4 RC1 — ACCEPTED & CLOSED.** G0-G7 and FW01-FW15 PASS. G6/G7 closeout
+uses the captured execution evidence and the owner's explicit confirmation that
+all six physical acceptance checks passed. The owner accepted physical display,
+readability, visual stability, Normal/TIMEOUT/STALE simulation, the actual cold
+boot/power cycle and post-boot touch. Physical visual and post-boot touch acceptance
+are owner-confirmed; no physical display photo was supplied, and no independently
+measured numerical physical fidelity score is claimed.
+
+P2.3 checkpoint: `f71fd96640f794cf00ff91bc860e358b02d2dd4a`. P2.4 retains version
+0.1.0, C++17, IDF v6.1.1, LVGL 9.4.0, the accepted hardware settings and driver
+pins. Build/flash/monitor inherited the corrected process-local environment with
+`IDF_TOOLS_PATH=C:/Espressif`. The shared Drive Focus view/presenter and existing
+typed simulator pipeline are used by desktop and hardware. One bounded scenario
+recorder is shared; text storage was widened to satisfy the IDF formatter check
+without changing displayed formats. P2.2/P2.3 profiles and recovery artifacts remain
+preserved. No accepted source was edited during closeout.
+
+| Check | Result and evidence |
+|---|---|
+| FW01 | PASS — accepted P2.3 checkpoint above |
+| FW02 | PASS — actual installed UI/UX Pro Max CLI execution below |
+| FW03 | PASS — accepted Drive Focus implementation and design preserved |
+| FW04 | PASS — existing 800x480 layout reused; owner confirms physical landscape |
+| FW05 | PASS — firmware build, image headers and partition checks |
+| FW06 | PASS — captured physical startup; owner confirms display |
+| FW07 | PASS — all ten original scenario signatures verified on P4 |
+| FW08 | PASS — captured Normal/TIMEOUT/STALE and other data states; owner confirms presentation |
+| FW09 | PASS — 16 captured press/release pairs; owner confirms post-boot touch; canvas remains display-only |
+| FW10 | PASS — exact emulator preservation and explicit owner physical visual acceptance |
+| FW11 | PASS — measured memory/timing below and owner-confirmed practical operation |
+| FW12 | PASS — continuous runtime capture and owner-confirmed visual stability |
+| FW13 | PASS — actual power cycle, captured restart/simulation and owner-confirmed post-boot operation |
+| FW14 | PASS — 42 unique native tests passed; six affected UI cases rechecked after formatter fix |
+| FW15 | PASS — approved offline integration scope; no connectivity or vehicle additions |
+
+Skill: `.agents/skills/ui-ux-pro-max/SKILL.md` (no version declared), executed with
+the accepted IDF Python, `-B scripts/search.py`, domain `ux`, `--full`, max results
+2 or 3. Queries: `color contrast status text`, `empty status feedback`,
+`frequent update performance`, then the permitted narrower retry `layout thrashing`.
+Contrast and explicit state text guidance were retained. Off-topic form/web/lazy-load
+advice was rejected; no verified LVGL-specific performance match or substitute stack
+was claimed. The accepted design takes precedence over generic recommendations.
+
+Authoritative reference: owner-accepted P1.7 RC1 800x480 LVGL implementation and
+`docs/contracts/DRIVE_FOCUS_P4_RC1_DESIGN_CONTRACT.md`, reconciled with
+`docs/reports/P1_7G_RC1_ACCEPTANCE_REPORT.md`. Three final Windows captures
+(normal S03/18, timeout S05/9, stale S05/10) exactly match the frozen RGB565 frames
+and source metadata. The documented region-weighted preservation rubric scores
+100/100 with zero differing pixels; this is emulator preservation evidence only.
+Side-by-side PNGs and method: `build-p24-evidence/*-comparison.png` and
+`visual-comparison.json`. No nonuniform scaling or new dashboard controls.
+
+Accepted firmware: `build-p24-rc1`, option `BRVD_DRIVE_FOCUS_FIRMWARE=ON`.
+
+| Image | Offset | Bytes | SHA256 |
+|---|---|---:|---|
+| Bootloader | `0x2000` | 23232 | `296277AA50B5CFCE64DE95D29E4D86DA1E4E9B00C58A60CE5EE34B68278E4562` |
+| Partition table | `0x8000` | 3072 | `7F00B6C042A89B15B0CAC534F82ED988CAF29278FF5700B0C511EB1B5BB7C820` |
+| Application | `0x10000` | 881072 | `ACE2BC42C7C96221043BF3F53304C27C7CB7269BEE571162E8508194C4EF57BA` |
+
+Owner-authorized flash verified all three images without rebuilding. Erase ranges:
+`0x2000-0x7FFF`, `0x8000-0x8FFF`, `0x10000-0xE7FFF`. Partitions unchanged;
+bootloader/app headroom 1344/167504 bytes. Revision limits remain 301-399;
+flash DIO/80 MHz/16 MiB, PSRAM HEX/200 MHz/32 MiB, XIP disabled, USB Serial/JTAG.
+
+Independently captured runtime: 380.84 seconds, 77 heartbeats, all ten scenarios,
+554 presentations and 766 snapshot updates (212 unchanged updates skipped).
+Free heaps stayed at internal 431612 and external 31247176 bytes; minima were
+431080/31247176. LVGL free memory varied within 112172-112204 bytes; objects stayed
+at 46. No failure markers, panic, watchdog or unexpected reboot were observed.
+Maximum measured presentation was 55.018 ms; selected-snapshot-to-presentation
+completion was 82.313 ms. These are software measurements, not photon/ECU latency.
+The captured cold restart resumed Drive Focus, normal, timeout and stale states;
+the parsed cold-boot evidence extended through 80 seconds with the same free heaps
+and 46 objects. Post-boot touch is accepted from owner confirmation, not inferred
+from that parsed capture, which contained no post-boot touch events.
+
+Evidence remains ignored under `build-p24-evidence/`: build/test/skill logs,
+`physical-runtime.log`, `physical-runtime-metrics.json`, `physical-cold-boot.log`
+and the preserved final `physical-owner-closeout.log`. Accepted firmware and
+P2.3/P2.2 recovery sets, flash metadata and factory backup remain intact. No recovery
+was needed. Existing nonblocking limitations remain: Boya generic driver warning,
+LCD ID `FF FF FF`, and accepted 34.29 MHz pixel-clock compensation.
+
+Only missing documentation was completed at closeout; accepted implementation was
+staged unchanged. No new build, flash, power cycle or regression run. The existing
+monitor was closed without resetting the device, left running Drive Focus offline
+simulation. Publication is authorized for `feature/p2-hardware-bringup` and checkpoint
+`p2.4-rc1-accepted`; main remains unchanged. P2.5.1/P3 are not started. No outstanding
+acceptance blockers; no GitHub Release is part of publication.
