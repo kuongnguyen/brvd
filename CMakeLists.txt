@@ -1,6 +1,13 @@
 cmake_minimum_required(VERSION 3.22)
+option(BRVD_BOOT_MEMORY_DIAGNOSTIC "Build the P2.2-B boot and memory diagnostic" OFF)
+if(BRVD_BOOT_MEMORY_DIAGNOSTIC)
+    # Keep generated diagnostic configuration separate from the normal build.
+    set(SDKCONFIG "${CMAKE_BINARY_DIR}/sdkconfig")
+    set(SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults;${CMAKE_CURRENT_LIST_DIR}/config/sdkconfig.p22b.defaults")
+endif()
 file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/VERSION" PROJECT_VER LIMIT_COUNT 1)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/VERSION")
 set(COMPONENTS main)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+idf_build_set_property(BRVD_BOOT_MEMORY_DIAGNOSTIC ${BRVD_BOOT_MEMORY_DIAGNOSTIC})
 project(brvd)
