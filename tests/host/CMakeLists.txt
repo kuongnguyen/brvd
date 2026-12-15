@@ -5,6 +5,23 @@ add_executable(brvd_display_mapping_tests display_mapping.cpp)
 set_target_properties(brvd_display_mapping_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
 add_test(NAME display_mapping COMMAND brvd_display_mapping_tests)
 set(ROOT "${CMAKE_CURRENT_LIST_DIR}/../..")
+
+# Compile the production BLE manager against the host test doubles for ESP-IDF.
+set(BLE_TEST_INCLUDES "${CMAKE_CURRENT_BINARY_DIR}/ble_test_includes")
+foreach(header freertos/FreeRTOS.h freertos/task.h esp_log.h nvs_flash.h
+               nimble/nimble_npl.h nimble/nimble_port.h nimble/nimble_port_freertos.h
+               host/ble_hs.h host/ble_gap.h host/ble_hs_id.h)
+    file(GENERATE OUTPUT "${BLE_TEST_INCLUDES}/${header}"
+        CONTENT "#include \"ble_registry_test_platform.hpp\"\n")
+endforeach()
+add_executable(brvd_ble_registry_tests ble_registry_tests.cpp
+    "${ROOT}/firmware/brvd_ble/ble_manager.cpp")
+target_include_directories(brvd_ble_registry_tests PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}" "${BLE_TEST_INCLUDES}" "${ROOT}/firmware/brvd_ble")
+set_target_properties(brvd_ble_registry_tests PROPERTIES
+    CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
+add_test(NAME G6_ble_registry COMMAND brvd_ble_registry_tests)
+
 file(STRINGS "${ROOT}/VERSION" PROJECT_VER LIMIT_COUNT 1)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ROOT}/VERSION")
 configure_file("${ROOT}/config/version.hpp.in" "${CMAKE_CURRENT_BINARY_DIR}/generated/brvd/version_generated.hpp" @ONLY)
