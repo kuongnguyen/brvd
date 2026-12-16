@@ -3,4 +3,5 @@ idf_component_register(
     INCLUDE_DIRS "."
     REQUIRES esp_hosted nvs_flash bt freertos brvd_obd
 )
-target_compile_features(${COMPONENT_LIB} PRIVATE cxx_std_17)
+include("${PROJECT_DIR}/config/cpp17.cmake")
+brvd_cpp17(${COMPONENT_LIB} SDK)
