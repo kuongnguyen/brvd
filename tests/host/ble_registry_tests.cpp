@@ -83,6 +83,24 @@ int ble_gap_disc(uint8_t, int, const ble_gap_disc_params*,
     return test_scan_start_result;
 }
 
+int os_mbuf_copydata(const os_mbuf*, int, int, void*) { return -1; }
+int ble_gap_disc_active() { return 0; }
+int ble_gap_disc_cancel() { return 0; }
+int ble_gap_connect(uint8_t, const ble_addr_t*, int32_t, const ble_gap_conn_params*,
+                    int (*)(ble_gap_event*, void*), void*) { return -1; }
+int ble_gap_conn_cancel() { return 0; }
+int ble_gap_terminate(uint16_t, uint8_t) { return 0; }
+int ble_gattc_exchange_mtu(uint16_t, int (*)(uint16_t, const ble_gatt_error*, uint16_t, void*), void*) { return -1; }
+int ble_gattc_disc_svc_by_uuid(uint16_t, const ble_uuid_t*,
+    int (*)(uint16_t, const ble_gatt_error*, const ble_gatt_svc*, void*), void*) { return -1; }
+int ble_gattc_disc_all_chrs(uint16_t, uint16_t, uint16_t,
+    int (*)(uint16_t, const ble_gatt_error*, const ble_gatt_chr*, void*), void*) { return -1; }
+int ble_gattc_disc_all_dscs(uint16_t, uint16_t, uint16_t,
+    int (*)(uint16_t, const ble_gatt_error*, uint16_t, const ble_gatt_dsc*, void*), void*) { return -1; }
+int ble_gattc_write_flat(uint16_t, uint16_t, const void*, uint16_t,
+    int (*)(uint16_t, const ble_gatt_error*, ble_gatt_attr*, void*), void*) { return -1; }
+int ble_gattc_write_no_rsp_flat(uint16_t, uint16_t, const void*, uint16_t) { return -1; }
+
 int main() {
     const auto discovery = brvd_ble_discovery();
     check(brvd_ble_start() && ble_hs_cfg.sync_cb, "initialize BLE host");

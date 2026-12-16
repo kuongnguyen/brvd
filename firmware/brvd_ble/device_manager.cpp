@@ -37,9 +37,9 @@ void Manager::scan(std::uint32_t now) {
 }
 void Manager::switch_source() {
     if (busy()) return;
-    demo = !demo;
     selected = {};
     disconnect();
+    demo = !demo;
 }
 void Manager::select(const Device& device) {
     if (busy()) return;
@@ -50,15 +50,15 @@ void Manager::select(const Device& device) {
 void Manager::connect(std::uint32_t now) {
     if (busy() || !selected.address[0] || page(0).radio != Radio::Ready) return;
     started = now;
-    transport.start(selected, rejected, now);
+    active_transport().start(selected, rejected, now);
     link = Link::Connecting;
 }
 void Manager::disconnect() {
-    transport.disconnect();
+    active_transport().disconnect();
     link = Link::Disconnected;
 }
 void Manager::pair() {
-    if (link == Link::Pairing) transport.pair();
+    if (link == Link::Pairing) active_transport().pair();
 }
 void Manager::tick(std::uint32_t now) {
     if (demo_scanning && now - scan_start >= 600) {
@@ -67,16 +67,22 @@ void Manager::tick(std::uint32_t now) {
     }
     if (!demo && selected.address[0] && page(0).radio != Radio::Ready) {
         selected = {};
-        transport.disconnect();
+        active_transport().disconnect();
         link = Link::Failed;
+        return;
+    }
+    if (link == Link::Connected) {
+        link = active_transport().poll(now);
+        return;
     }
     if (link != Link::Connecting && link != Link::Pairing) return;
-    if (now - started >= 8000) {
-        transport.disconnect();
+    const std::uint32_t timeout_ms = active_link_simulated() ? 8000u : 15000u;
+    if (now - started >= timeout_ms) {
+        active_transport().disconnect();
         link = Link::TimedOut;
         return;
     }
-    link = transport.poll(now);
+    link = active_transport().poll(now);
     if (link == Link::Failed) rejected = true;
 }
 

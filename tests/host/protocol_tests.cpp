@@ -152,6 +152,65 @@ int main(int argc, char** argv) {
         CHECK(telemetry.snapshot(30).signals[0].value == 42 && telemetry.snapshot(30).signals[0].validity == Validity::Unavailable);
         CHECK(telemetry.apply(Decoded{0x05,-40,0},30) == Status::Ok && telemetry.snapshot(30).signals[2].validity == Validity::Valid);
         CHECK(telemetry.snapshot(30).signals[0].validity == Validity::Unavailable);
+    } else if (test == "can_headers") {
+        // Real Honda BR-V 3-ECU 29-bit CAN 0100 responses in varying orders must select ECM 18DAF110.
+        const char* permutations[] = {
+            "SEARCHING...\r18DAF1EF06410090188011\r18DAF110064100B63CA813\r18DAF11E06410090188003\r\r>",
+            "18DAF11E06410090188003\r18DAF1EF06410090188011\r18DAF110064100B63CA813\r>",
+            "18DAF110064100B63CA813\r18DAF11E06410090188003\r18DAF1EF06410090188011\r>",
+            "18DAF110 06 41 00 B6 3C A8 13\r>",
+        };
+        for (const auto* raw : permutations) {
+            Elm327Parser parser;
+            CHECK(parser.begin(Request{0x00}, 1, HeaderMode::CanHeaders) == Status::Ok);
+            CHECK(parser.feed(1, raw) == Status::Ok);
+            CHECK(parser.frame().ecu == 0x18DAF110u);
+            const auto decoded = decode(parser.frame());
+            CHECK(decoded && decoded->bitmap == 0xB63CA813u);
+        }
+        // Explicit preferred_ecu overrides default ECM priority.
+        {
+            Elm327Parser parser;
+            CHECK(parser.begin(Request{0x00}, 2, HeaderMode::CanHeaders, 0x18DAF11Eu) == Status::Ok);
+            CHECK(parser.feed(2, "18DAF110064100B63CA813\r18DAF11E06410090188003\r>") == Status::Ok);
+            CHECK(parser.frame().ecu == 0x18DAF11Eu && decode(parser.frame())->bitmap == 0x90188003u);
+        }
+        // Real Honda BR-V 3-ECU RPM and Voltage select ECM 18DAF110.
+        {
+            Elm327Parser parser;
+            CHECK(parser.begin(Request{0x0c}, 3, HeaderMode::CanHeaders) == Status::Ok);
+            CHECK(parser.feed(3, "18DAF1EF04410C0BEC\r18DAF11004410C0BE8\r18DAF11E04410C0BE0\r>") == Status::Ok);
+            CHECK(parser.frame().ecu == 0x18DAF110u && decode(parser.frame())->value == 762.0);
+        }
+        {
+            Elm327Parser parser;
+            CHECK(parser.begin(Request{0x42}, 4, HeaderMode::CanHeaders) == Status::Ok);
+            CHECK(parser.feed(4, "18DAF1EF044142378E\r18DAF1100441423831\r18DAF11E0441423769\r>") == Status::Ok);
+            CHECK(parser.frame().ecu == 0x18DAF110u && std::abs(decode(parser.frame())->value - 14.385) < 1e-9);
+        }
+        // 11-bit CAN multi-ECU (7E8 preferred over 7E9), contiguous, spaced, and 8-byte padded.
+        for (const auto* raw : {"7E903410D00\r7E803410D2A\r>", "7E8 03 41 0D 2A\r>", "7E803410D2A55555555\r>"}) {
+            Elm327Parser parser;
+            CHECK(parser.begin(Request{0x0d}, 5, HeaderMode::CanHeaders) == Status::Ok);
+            CHECK(parser.feed(5, raw) == Status::Ok);
+            CHECK(parser.frame().ecu == 0x7E8u && decode(parser.frame())->value == 42.0);
+        }
+        // Reject ISO-TP multi-frame, duplicate same ECU, bad PCI, headerless, and unknown headers.
+        for (const auto* bad : {
+            "18DAF1101009416803656600\r18DAF1102100000055555555\r>",
+            "18DAF11003410D00\r18DAF11003410D01\r>",
+            "18DAF11004410D00\r>",
+            "410D00\r>",
+            "1234567803410D00\r>",
+            "7DF03410D00\r>"
+        }) {
+            Elm327Parser parser;
+            CHECK(parser.begin(Request{0x0d}, 6, HeaderMode::CanHeaders) == Status::Ok);
+            CHECK(parser.feed(6, bad) != Status::Ok);
+        }
+        // Default headerless mode still rejects CAN headers.
+        CHECK(parse("7E8 03 41 0D 00>") != Status::Ok);
+        CHECK(parse("18DAF11003410D00>") != Status::Ok);
     } else return 2;
     std::cout << test << " PASS; source=SIMULATED\n";
     return 0;

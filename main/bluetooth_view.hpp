@@ -5,7 +5,10 @@
 namespace brvd::bluetooth {
 class BluetoothView {
 public:
-    BluetoothView(Discovery discovery, ConnectionTransport& connection) : manager(discovery, connection) {}
+    BluetoothView(Discovery discovery, ConnectionTransport& connection)
+        : manager(discovery, connection) {}
+    BluetoothView(Discovery discovery, ConnectionTransport& live_connection, ConnectionTransport& simulated_connection)
+        : manager(discovery, live_connection, simulated_connection) {}
     void mount(lv_obj_t* drive);
     void update(std::uint32_t now);
 private:

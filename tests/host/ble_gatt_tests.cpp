@@ -1,0 +1,492 @@
+#include "ble_manager.hpp"
+#include "ble_registry_test_platform.hpp"
+
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <string>
+#include <vector>
+
+using brvd::bluetooth::Device;
+using brvd::bluetooth::Link;
+using brvd::bluetooth::Manager;
+using brvd::bluetooth::Radio;
+using brvd::bluetooth::SimulatedTransport;
+
+namespace {
+
+bool in_critical = false;
+ble_npl_eventq event_queue{};
+std::deque<ble_npl_event*> queued_events;
+
+int (*gap_cb)(ble_gap_event*, void*) = nullptr;
+void* gap_arg = nullptr;
+bool scan_active = false;
+unsigned scan_cancels = 0;
+unsigned conn_cancels = 0;
+unsigned terminates = 0;
+unsigned write_with_rsp_count = 0;
+unsigned write_no_rsp_count = 0;
+ble_addr_t last_connect_addr{};
+uint16_t active_conn = BLE_HS_CONN_HANDLE_NONE;
+
+// Configurable simulated GATT/ELM327 peer behavior.
+struct PeerProfile {
+    bool mtu_fail{false};
+    uint16_t mtu_value{185};
+    bool has_svc_18f0{true};
+    bool has_rx_2af0{true};
+    bool has_tx_2af1{true};
+    uint8_t rx_props{BLE_GATT_CHR_PROP_NOTIFY};
+    uint8_t tx_props{BLE_GATT_CHR_PROP_WRITE};
+    bool has_cccd_2902{true};
+    bool cccd_fail{false};
+    bool atz_invalid{false};
+    bool ecu_offline{false};
+    bool silent_on_atz{false};
+    std::size_t notify_chunk_size{20};
+};
+
+PeerProfile peer{};
+std::vector<std::string> tx_log;
+std::string last_elm_pass_log;
+
+void check(bool condition, const char* message) {
+    if (!condition) {
+        std::fprintf(stderr, "FAIL %s\n", message);
+        std::exit(EXIT_FAILURE);
+    }
+}
+
+void drain_events() {
+    while (!queued_events.empty()) {
+        auto* ev = queued_events.front();
+        queued_events.pop_front();
+        ev->run(ev);
+    }
+}
+
+void deliver_notify_chunks(uint16_t conn_handle, uint16_t attr_handle, const std::string& payload) {
+    std::size_t offset = 0;
+    while (offset < payload.size()) {
+        const std::size_t n = std::min(peer.notify_chunk_size, payload.size() - offset);
+        os_mbuf mbuf{reinterpret_cast<const uint8_t*>(payload.data() + offset), static_cast<uint16_t>(n)};
+        ble_gap_event ev{};
+        ev.type = BLE_GAP_EVENT_NOTIFY_RX;
+        ev.notify_rx.conn_handle = conn_handle;
+        ev.notify_rx.attr_handle = attr_handle;
+        ev.notify_rx.om = &mbuf;
+        gap_cb(&ev, gap_arg);
+        offset += n;
+    }
+}
+
+void respond_to_elm(uint16_t conn_handle, const std::string& cmd) {
+    tx_log.push_back(cmd);
+    if (cmd == "ATZ\r") {
+        if (peer.silent_on_atz) return;
+        if (peer.atz_invalid) {
+            deliver_notify_chunks(conn_handle, 0x0012, "?\r\r>");
+            return;
+        }
+        deliver_notify_chunks(conn_handle, 0x0012, "\r\rELM327 v2.3\r\r>");
+        return;
+    }
+    if (cmd == "ATE0\r") {
+        deliver_notify_chunks(conn_handle, 0x0012, "ATE0\rOK\r\r>");
+        return;
+    }
+    if (cmd == "ATL0\r" || cmd == "ATS0\r" || cmd == "ATH1\r" || cmd == "ATSP0\r" || cmd == "ATST32\r") {
+        deliver_notify_chunks(conn_handle, 0x0012, "OK\r\r>");
+        return;
+    }
+    if (cmd == "0100\r") {
+        if (peer.ecu_offline) {
+            deliver_notify_chunks(conn_handle, 0x0012, "SEARCHING...\rUNABLE TO CONNECT\r\r>");
+            return;
+        }
+        // Exact Honda BR-V 3-ECU 29-bit CAN 0100 reply from live capture.
+        deliver_notify_chunks(
+            conn_handle,
+            0x0012,
+            "SEARCHING...\r18DAF1EF06410090188011\r18DAF110064100B63CA813\r18DAF11E06410090188003\r\r>");
+        return;
+    }
+    if (cmd == "ATDPN\r") {
+        deliver_notify_chunks(conn_handle, 0x0012, "A7\r\r>");
+        return;
+    }
+    deliver_notify_chunks(conn_handle, 0x0012, "?\r\r>");
+}
+
+void emit_disconnect(uint16_t conn_handle, int reason) {
+    active_conn = BLE_HS_CONN_HANDLE_NONE;
+    ble_gap_event ev{};
+    ev.type = BLE_GAP_EVENT_DISCONNECT;
+    ev.disconnect.reason = reason;
+    ev.disconnect.conn.conn_handle = conn_handle;
+    gap_cb(&ev, gap_arg);
+}
+
+void emit_scan_complete(int reason) {
+    scan_active = false;
+    ble_gap_event ev{};
+    ev.type = BLE_GAP_EVENT_DISC_COMPLETE;
+    ev.disc_complete.reason = reason;
+    gap_cb(&ev, gap_arg);
+}
+
+Device vgate_device() {
+    Device d{};
+    std::strcpy(d.name, "IOS-Vlink");
+    std::strcpy(d.address, "D2:E0:2F:8D:56:06");
+    d.rssi = -53;
+    d.address_type = 1;
+    return d;
+}
+
+} // namespace
+
+int test_scan_start_result = 0;
+
+void portENTER_CRITICAL(portMUX_TYPE* lock) {
+    check(!*lock && !in_critical, "unexpected nested lock");
+    *lock = in_critical = true;
+}
+
+void portEXIT_CRITICAL(portMUX_TYPE* lock) {
+    check(*lock && in_critical, "unmatched unlock");
+    *lock = in_critical = false;
+}
+
+void test_ble_log(const char*, const char* format, ...) {
+    check(!in_critical, "BLE logging inside critical section");
+    char line[256];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(line, sizeof(line), format, args);
+    va_end(args);
+    if (std::strncmp(line, "ELM_INIT PASS ", 14) == 0) {
+        last_elm_pass_log = line;
+    }
+}
+
+ble_npl_eventq* nimble_port_get_dflt_eventq() { return &event_queue; }
+
+void ble_npl_eventq_put(ble_npl_eventq*, ble_npl_event* event) {
+    check(!in_critical, "event enqueue inside critical section");
+    queued_events.push_back(event);
+}
+
+int os_mbuf_copydata(const os_mbuf* om, int off, int len, void* dst) {
+    if (!om || off < 0 || len < 0 || static_cast<unsigned>(off + len) > om->len) return -1;
+    std::memcpy(dst, om->data + off, static_cast<std::size_t>(len));
+    return 0;
+}
+
+int ble_gap_disc(uint8_t, int, const ble_gap_disc_params*,
+                 int (*callback)(ble_gap_event*, void*), void* arg) {
+    check(!in_critical, "ble_gap_disc inside lock");
+    gap_cb = callback;
+    gap_arg = arg;
+    scan_active = (test_scan_start_result == 0);
+    return test_scan_start_result;
+}
+
+int ble_gap_disc_active() { return scan_active ? 1 : 0; }
+
+int ble_gap_disc_cancel() {
+    check(!in_critical, "ble_gap_disc_cancel inside lock");
+    scan_active = false;
+    ++scan_cancels;
+    return 0;
+}
+
+int ble_gap_connect(uint8_t, const ble_addr_t* peer_addr, int32_t, const ble_gap_conn_params*,
+                    int (*callback)(ble_gap_event*, void*), void* arg) {
+    check(!in_critical, "ble_gap_connect inside lock");
+    check(peer_addr != nullptr, "peer_addr required");
+    last_connect_addr = *peer_addr;
+    gap_cb = callback;
+    gap_arg = arg;
+    return 0;
+}
+
+int ble_gap_conn_cancel() {
+    check(!in_critical, "ble_gap_conn_cancel inside lock");
+    ++conn_cancels;
+    return 0;
+}
+
+int ble_gap_terminate(uint16_t conn_handle, uint8_t) {
+    check(!in_critical, "ble_gap_terminate inside lock");
+    ++terminates;
+    if (conn_handle == active_conn) {
+        emit_disconnect(conn_handle, 0x16);
+    }
+    return 0;
+}
+
+int ble_gattc_exchange_mtu(uint16_t conn_handle,
+                           int (*cb)(uint16_t, const ble_gatt_error*, uint16_t, void*),
+                           void* arg) {
+    check(!in_critical, "ble_gattc_exchange_mtu inside lock");
+    ble_gatt_error err{};
+    err.status = peer.mtu_fail ? 1 : 0;
+    cb(conn_handle, &err, peer.mtu_fail ? 23 : peer.mtu_value, arg);
+    return 0;
+}
+
+int ble_gattc_disc_svc_by_uuid(uint16_t conn_handle, const ble_uuid_t* uuid,
+                               int (*cb)(uint16_t, const ble_gatt_error*, const ble_gatt_svc*, void*),
+                               void* arg) {
+    check(!in_critical, "ble_gattc_disc_svc_by_uuid inside lock");
+    check(ble_uuid_u16(uuid) == 0x18F0, "expected 0x18F0 service lookup");
+    ble_gatt_error err{};
+    if (peer.has_svc_18f0) {
+        ble_gatt_svc svc{};
+        svc.start_handle = 0x0010;
+        svc.end_handle = 0x0018;
+        svc.uuid.u16.u.type = BLE_UUID_TYPE_16;
+        svc.uuid.u16.value = 0x18F0;
+        err.status = 0;
+        cb(conn_handle, &err, &svc, arg);
+    }
+    err.status = BLE_HS_EDONE;
+    cb(conn_handle, &err, nullptr, arg);
+    return 0;
+}
+
+int ble_gattc_disc_all_chrs(uint16_t conn_handle, uint16_t start_handle, uint16_t end_handle,
+                            int (*cb)(uint16_t, const ble_gatt_error*, const ble_gatt_chr*, void*),
+                            void* arg) {
+    check(!in_critical, "ble_gattc_disc_all_chrs inside lock");
+    check(start_handle == 0x0010 && end_handle == 0x0018, "service handle range");
+    ble_gatt_error err{};
+    if (peer.has_rx_2af0) {
+        ble_gatt_chr rx{};
+        rx.def_handle = 0x0011;
+        rx.val_handle = 0x0012;
+        rx.properties = peer.rx_props;
+        rx.uuid.u16.u.type = BLE_UUID_TYPE_16;
+        rx.uuid.u16.value = 0x2AF0;
+        err.status = 0;
+        cb(conn_handle, &err, &rx, arg);
+    }
+    if (peer.has_tx_2af1) {
+        ble_gatt_chr tx{};
+        tx.def_handle = 0x0014;
+        tx.val_handle = 0x0015;
+        tx.properties = peer.tx_props;
+        tx.uuid.u16.u.type = BLE_UUID_TYPE_16;
+        tx.uuid.u16.value = 0x2AF1;
+        err.status = 0;
+        cb(conn_handle, &err, &tx, arg);
+    }
+    err.status = BLE_HS_EDONE;
+    cb(conn_handle, &err, nullptr, arg);
+    return 0;
+}
+
+int ble_gattc_disc_all_dscs(uint16_t conn_handle, uint16_t start_val_handle, uint16_t end_handle,
+                            int (*cb)(uint16_t, const ble_gatt_error*, uint16_t, const ble_gatt_dsc*, void*),
+                            void* arg) {
+    check(!in_critical, "ble_gattc_disc_all_dscs inside lock");
+    check(start_val_handle == 0x0012 && end_handle == 0x0013, "RX descriptor range tightened before TX");
+    ble_gatt_error err{};
+    if (peer.has_cccd_2902) {
+        ble_gatt_dsc dsc{};
+        dsc.handle = 0x0013;
+        dsc.uuid.u16.u.type = BLE_UUID_TYPE_16;
+        dsc.uuid.u16.value = BLE_GATT_DSC_CLT_CFG_UUID16;
+        err.status = 0;
+        cb(conn_handle, &err, start_val_handle, &dsc, arg);
+    }
+    err.status = BLE_HS_EDONE;
+    cb(conn_handle, &err, start_val_handle, nullptr, arg);
+    return 0;
+}
+
+int ble_gattc_write_flat(uint16_t conn_handle, uint16_t attr_handle,
+                         const void* data, uint16_t data_len,
+                         int (*cb)(uint16_t, const ble_gatt_error*, ble_gatt_attr*, void*),
+                         void* arg) {
+    check(!in_critical, "ble_gattc_write_flat inside lock");
+    ble_gatt_error err{};
+    ble_gatt_attr attr{attr_handle};
+    if (attr_handle == 0x0013) {
+        const auto* bytes = static_cast<const uint8_t*>(data);
+        check(data_len == 2 && bytes[0] == 0x01 && bytes[1] == 0x00, "CCCD notify enable payload");
+        err.status = peer.cccd_fail ? 5 : 0;
+        if (cb) cb(conn_handle, &err, &attr, arg);
+        return 0;
+    }
+    check(attr_handle == 0x0015, "TX handle 0x2AF1");
+    ++write_with_rsp_count;
+    err.status = 0;
+    if (cb) cb(conn_handle, &err, &attr, arg);
+    respond_to_elm(conn_handle, std::string(static_cast<const char*>(data), data_len));
+    return 0;
+}
+
+int ble_gattc_write_no_rsp_flat(uint16_t conn_handle, uint16_t attr_handle,
+                                const void* data, uint16_t data_len) {
+    check(!in_critical, "ble_gattc_write_no_rsp_flat inside lock");
+    check(attr_handle == 0x0015, "TX no-rsp handle 0x2AF1");
+    ++write_no_rsp_count;
+    respond_to_elm(conn_handle, std::string(static_cast<const char*>(data), data_len));
+    return 0;
+}
+
+static void emit_connect_ok(uint16_t handle) {
+    active_conn = handle;
+    ble_gap_event ev{};
+    ev.type = BLE_GAP_EVENT_CONNECT;
+    ev.connect.status = 0;
+    ev.connect.conn_handle = handle;
+    gap_cb(&ev, gap_arg);
+}
+
+int main() {
+    check(brvd_ble_start() && ble_hs_cfg.sync_cb, "G7 init BLE host");
+    ble_hs_cfg.sync_cb();
+    emit_scan_complete(0);
+
+    SimulatedTransport sim;
+    Manager manager(brvd_ble_discovery(), brvd_ble_gatt_transport(), sim);
+    check(!manager.active_link_simulated(), "live mode uses GattTransport");
+
+    // G7-R01: Full Honda BR-V IOS-Vlink happy path (BLE_ADDR_RANDOM, 20B chunks, 3-ECU 0100, ATDPN=A7).
+    peer = PeerProfile{};
+    tx_log.clear();
+    last_elm_pass_log.clear();
+    manager.select(vgate_device());
+    manager.connect(1000);
+    check(manager.state() == Link::Connecting, "G7-R01 connecting state");
+    drain_events();
+    const uint8_t expected_mac[6] = {0x06, 0x56, 0x8D, 0x2F, 0xE0, 0xD2};
+    check(last_connect_addr.type == 1 && std::memcmp(last_connect_addr.val, expected_mac, 6) == 0,
+          "G7-R01 exact BLE_ADDR_RANDOM and MAC");
+    emit_connect_ok(1);
+    manager.tick(1200);
+    check(manager.state() == Link::Connected, "G7-R01 reached Connected");
+    const std::vector<std::string> expected_cmds = {
+        "ATZ\r", "ATE0\r", "ATL0\r", "ATS0\r", "ATH1\r", "ATSP0\r", "ATST32\r", "0100\r", "ATDPN\r"
+    };
+    check(tx_log == expected_cmds, "G7-R01 exact read-only ATH1 command sequence");
+    check(last_elm_pass_log.find("ecu=ONLINE") != std::string::npos &&
+          last_elm_pass_log.find("header=0x18daf110") != std::string::npos &&
+          last_elm_pass_log.find("proto=A7") != std::string::npos &&
+          last_elm_pass_log.find("pids00=0xb63ca813") != std::string::npos &&
+          last_elm_pass_log.find("mtu=185") != std::string::npos,
+          "G7-R01 Honda BR-V ECM header, protocol, bitmap, and MTU recorded");
+    check(write_with_rsp_count == 9 && write_no_rsp_count == 0, "G7-R01 used write-with-response");
+
+    // G7-R08: Spontaneous peer disconnect (Vgate auto-sleep) while Connected updates Manager cleanly.
+    emit_disconnect(1, 0x08);
+    manager.tick(1300);
+    check(manager.state() == Link::Disconnected, "G7-R08 spontaneous disconnect visible to UI");
+
+    // G7-R02: Ignition-OFF / bench mode (0100 -> UNABLE TO CONNECT) completes adapter-ready without ATDPN.
+    peer = PeerProfile{};
+    peer.ecu_offline = true;
+    tx_log.clear();
+    last_elm_pass_log.clear();
+    manager.connect(2000);
+    drain_events();
+    emit_connect_ok(2);
+    manager.tick(2200);
+    check(manager.state() == Link::Connected &&
+          tx_log.size() == 8 && tx_log.back() == "0100\r" &&
+          last_elm_pass_log.find("ecu=OFFLINE") != std::string::npos,
+          "G7-R02 adapter ready with ECU offline");
+    manager.disconnect();
+    drain_events();
+    check(manager.state() == Link::Disconnected, "G7-R02 clean user disconnect");
+
+    // G7-R03: Missing 0x18F0 service fails and terminates cleanly.
+    peer = PeerProfile{};
+    peer.has_svc_18f0 = false;
+    const unsigned terms_before = terminates;
+    manager.connect(3000);
+    drain_events();
+    emit_connect_ok(3);
+    manager.tick(3100);
+    check(manager.state() == Link::Failed && terminates == terms_before + 1,
+          "G7-R03 missing 0x18F0 fails cleanly");
+
+    // G7-R04: Missing 0x2902 CCCD fails cleanly.
+    peer = PeerProfile{};
+    peer.has_cccd_2902 = false;
+    manager.connect(4000);
+    drain_events();
+    emit_connect_ok(4);
+    manager.tick(4100);
+    check(manager.state() == Link::Failed, "G7-R04 missing CCCD fails cleanly");
+
+    // G7-R05: Invalid ATZ banner fails cleanly.
+    peer = PeerProfile{};
+    peer.atz_invalid = true;
+    manager.connect(5000);
+    drain_events();
+    emit_connect_ok(5);
+    manager.tick(5100);
+    check(manager.state() == Link::Failed, "G7-R05 non-ELM327 ATZ rejected");
+
+    // G7-R06 & G7-R07: WRITE_NO_RSP-only adapter + MTU exchange failure fallback to 23 bytes.
+    peer = PeerProfile{};
+    peer.tx_props = BLE_GATT_CHR_PROP_WRITE_NO_RSP;
+    peer.mtu_fail = true;
+    write_no_rsp_count = 0;
+    last_elm_pass_log.clear();
+    manager.connect(6000);
+    drain_events();
+    emit_connect_ok(6);
+    manager.tick(6100);
+    check(manager.state() == Link::Connected && write_no_rsp_count == 9 &&
+          last_elm_pass_log.find("mtu=23") != std::string::npos,
+          "G7-R06/R07 write-no-rsp and MTU=23 fallback");
+    manager.disconnect();
+    drain_events();
+
+    // G7-R09: Per-step ELM327 timeout (silent ATZ >= 2500 ms) times out and terminates.
+    peer = PeerProfile{};
+    peer.silent_on_atz = true;
+    manager.connect(10000);
+    drain_events();
+    emit_connect_ok(7);
+    manager.tick(10100);
+    check(manager.state() == Link::Connecting, "G7-R09 still waiting before 2500ms");
+    manager.tick(12599);
+    check(manager.state() == Link::Connecting, "G7-R09 waiting at 2499ms");
+    manager.tick(12600);
+    drain_events();
+    check(manager.state() == Link::TimedOut, "G7-R09 ELM ATZ step timeout");
+
+    // G7-R10: Cancel during Connecting calls ble_gap_conn_cancel; Simulator isolation stays intact.
+    peer = PeerProfile{};
+    const unsigned cancels_before = conn_cancels;
+    manager.connect(20000);
+    drain_events();
+    manager.disconnect();
+    drain_events();
+    check(conn_cancels == cancels_before + 1 && manager.state() == Link::Disconnected,
+          "G7-R10 cancel during connecting");
+
+    // Switch to Use simulator mode and verify SimulatedTransport works independently.
+    manager.switch_source();
+    check(manager.simulated() && manager.active_link_simulated(), "G7-R10 switched to simulator");
+    manager.scan(21000);
+    manager.tick(21600);
+    const auto sim_page = manager.page(0);
+    check(sim_page.count == 4, "G7-R10 simulator fixtures");
+    manager.select(sim_page.rows[0]);
+    manager.connect(22000);
+    manager.tick(22650);
+    check(manager.state() == Link::Connected, "G7-R10 simulator connects");
+    manager.disconnect();
+
+    std::puts("G7-R01 through G7-R10 BLE GATT client & ELM327 ATH1 tests passed");
+}

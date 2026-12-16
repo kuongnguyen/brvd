@@ -121,7 +121,9 @@ void BluetoothView::render() {
     enable(previous, first > 0);
     enable(next, first + page_size < shown.count);
     auto link = manager.state();
-    std::snprintf(text, sizeof(text), "Simulated link: %s\n%s", link_text(link),
+    std::snprintf(text, sizeof(text), "%s: %s\n%s",
+                  manager.active_link_simulated() ? "Simulated link" : "BLE GATT link",
+                  link_text(link),
                   manager.peer().address[0] ? manager.peer().address : "Select a device");
     caption(connection, text);
     const char* command = "Connect";

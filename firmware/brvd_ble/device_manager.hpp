@@ -25,13 +25,14 @@ struct Discovery {
     void (*scan)();
 };
 
-// Only the simulator is wired in this phase. A future GATT transport can
-// implement this contract without exposing NimBLE events to LVGL.
+// Only the simulator is wired in desktop tests. On firmware, live discovery
+// binds to the NimBLE GATT transport while simulator mode stays isolated.
 struct ConnectionTransport {
     virtual void start(const Device&, bool retry, std::uint32_t now) = 0;
     virtual Link poll(std::uint32_t now) = 0;
     virtual void pair() = 0;
     virtual void disconnect() = 0;
+    virtual bool simulated() const { return false; }
 protected:
     ~ConnectionTransport() = default;
 };
@@ -42,6 +43,7 @@ public:
     Link poll(std::uint32_t now) override;
     void pair() override;
     void disconnect() override { result = Link::Disconnected; }
+    bool simulated() const override { return true; }
 private:
     Behavior behavior{};
     Link result{Link::Disconnected};
@@ -51,7 +53,10 @@ private:
 
 class Manager {
 public:
-    Manager(Discovery discovery, ConnectionTransport& connection) : live(discovery), transport(connection) {}
+    Manager(Discovery discovery, ConnectionTransport& connection)
+        : live(discovery), live_transport(connection), sim_transport(connection) {}
+    Manager(Discovery discovery, ConnectionTransport& live_connection, ConnectionTransport& simulated_connection)
+        : live(discovery), live_transport(live_connection), sim_transport(simulated_connection) {}
     Page page(unsigned first) const;
     void scan(std::uint32_t now);
     void switch_source();
@@ -62,11 +67,14 @@ public:
     void tick(std::uint32_t now);
     bool busy() const;
     bool simulated() const { return demo; }
+    bool active_link_simulated() const { return demo || active_transport().simulated(); }
     Link state() const { return link; }
     const Device& peer() const { return selected; }
 private:
+    ConnectionTransport& active_transport() const { return demo ? sim_transport : live_transport; }
     Discovery live;
-    ConnectionTransport& transport;
+    ConnectionTransport& live_transport;
+    ConnectionTransport& sim_transport;
     bool demo{}, rejected{}, demo_scanned{}, demo_scanning{};
     std::uint32_t scan_start{}, started{};
     Device selected{};

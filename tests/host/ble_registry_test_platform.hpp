@@ -50,10 +50,82 @@ struct ble_addr_t {
     uint8_t type;
     uint8_t val[6];
 };
-constexpr int BLE_GAP_EVENT_DISC = 1;
-constexpr int BLE_GAP_EVENT_DISC_COMPLETE = 2;
+constexpr uint16_t BLE_HS_CONN_HANDLE_NONE = 0xFFFF;
+constexpr int BLE_HS_EDONE = 14;
+constexpr uint8_t BLE_ERR_REM_USER_CONN_TERM = 0x13;
+
+constexpr uint8_t BLE_UUID_TYPE_16 = 16;
+struct ble_uuid_t {
+    uint8_t type;
+};
+struct ble_uuid16_t {
+    ble_uuid_t u;
+    uint16_t value;
+};
+union ble_uuid_any_t {
+    ble_uuid_t u;
+    ble_uuid16_t u16;
+};
+inline uint16_t ble_uuid_u16(const ble_uuid_t* uuid) {
+    if (!uuid || uuid->type != BLE_UUID_TYPE_16) return 0;
+    return reinterpret_cast<const ble_uuid16_t*>(uuid)->value;
+}
+
+constexpr uint8_t BLE_GATT_CHR_PROP_WRITE_NO_RSP = 0x04;
+constexpr uint8_t BLE_GATT_CHR_PROP_WRITE = 0x08;
+constexpr uint8_t BLE_GATT_CHR_PROP_NOTIFY = 0x10;
+constexpr uint8_t BLE_GATT_CHR_PROP_INDICATE = 0x20;
+constexpr uint16_t BLE_GATT_DSC_CLT_CFG_UUID16 = 0x2902;
+
+struct os_mbuf {
+    const uint8_t* data;
+    uint16_t len;
+};
+inline uint16_t OS_MBUF_PKTLEN(const os_mbuf* om) { return om ? om->len : 0; }
+int os_mbuf_copydata(const os_mbuf* om, int off, int len, void* dst);
+
+struct ble_gatt_error {
+    uint16_t status;
+    uint16_t att_handle;
+};
+struct ble_gatt_svc {
+    uint16_t start_handle;
+    uint16_t end_handle;
+    ble_uuid_any_t uuid;
+};
+struct ble_gatt_chr {
+    uint16_t def_handle;
+    uint16_t val_handle;
+    uint8_t properties;
+    ble_uuid_any_t uuid;
+};
+struct ble_gatt_dsc {
+    uint16_t handle;
+    ble_uuid_any_t uuid;
+};
+struct ble_gatt_attr {
+    uint16_t handle;
+};
+
+constexpr int BLE_GAP_EVENT_CONNECT = 0;
+constexpr int BLE_GAP_EVENT_DISCONNECT = 1;
+constexpr int BLE_GAP_EVENT_DISC = 3;
+constexpr int BLE_GAP_EVENT_DISC_COMPLETE = 4;
+constexpr int BLE_GAP_EVENT_MTU = 15;
+constexpr int BLE_GAP_EVENT_NOTIFY_RX = 18;
+struct ble_gap_conn_desc {
+    uint16_t conn_handle;
+};
 struct ble_gap_event {
     int type;
+    struct {
+        int status;
+        uint16_t conn_handle;
+    } connect;
+    struct {
+        int reason;
+        ble_gap_conn_desc conn;
+    } disconnect;
     struct {
         ble_addr_t addr;
         int8_t rssi;
@@ -63,9 +135,22 @@ struct ble_gap_event {
     struct {
         int reason;
     } disc_complete;
+    struct {
+        uint16_t conn_handle;
+        uint16_t value;
+    } mtu;
+    struct {
+        uint16_t conn_handle;
+        uint16_t attr_handle;
+        os_mbuf* om;
+        uint8_t indication;
+    } notify_rx;
 };
 struct ble_gap_disc_params {
     unsigned itvl, window, filter_policy, limited, passive, filter_duplicates;
+};
+struct ble_gap_conn_params {
+    uint16_t itvl_min;
 };
 inline int ble_hs_id_infer_auto(int, uint8_t* type) {
     *type = 0;
@@ -73,3 +158,22 @@ inline int ble_hs_id_infer_auto(int, uint8_t* type) {
 }
 int ble_gap_disc(uint8_t, int, const ble_gap_disc_params*,
     int (*callback)(ble_gap_event*, void*), void* arg);
+int ble_gap_disc_active();
+int ble_gap_disc_cancel();
+int ble_gap_connect(uint8_t, const ble_addr_t*, int32_t, const ble_gap_conn_params*,
+    int (*callback)(ble_gap_event*, void*), void* arg);
+int ble_gap_conn_cancel();
+int ble_gap_terminate(uint16_t conn_handle, uint8_t hci_reason);
+int ble_gattc_exchange_mtu(uint16_t conn_handle,
+    int (*cb)(uint16_t, const ble_gatt_error*, uint16_t, void*), void* arg);
+int ble_gattc_disc_svc_by_uuid(uint16_t conn_handle, const ble_uuid_t* uuid,
+    int (*cb)(uint16_t, const ble_gatt_error*, const ble_gatt_svc*, void*), void* arg);
+int ble_gattc_disc_all_chrs(uint16_t conn_handle, uint16_t start_handle, uint16_t end_handle,
+    int (*cb)(uint16_t, const ble_gatt_error*, const ble_gatt_chr*, void*), void* arg);
+int ble_gattc_disc_all_dscs(uint16_t conn_handle, uint16_t start_val_handle, uint16_t end_handle,
+    int (*cb)(uint16_t, const ble_gatt_error*, uint16_t, const ble_gatt_dsc*, void*), void* arg);
+int ble_gattc_write_flat(uint16_t conn_handle, uint16_t attr_handle,
+    const void* data, uint16_t data_len,
+    int (*cb)(uint16_t, const ble_gatt_error*, ble_gatt_attr*, void*), void* arg);
+int ble_gattc_write_no_rsp_flat(uint16_t conn_handle, uint16_t attr_handle,
+    const void* data, uint16_t data_len);

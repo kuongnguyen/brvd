@@ -1,7 +1,9 @@
 #include "ble_manager.hpp"
+#include "elm_init.hpp"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include <cinttypes>
 #include <cstring>
 #include <cstdio>
 #include "nimble/nimble_npl.h"
@@ -11,17 +13,37 @@
 #include "nimble/nimble_port_freertos.h"
 #include "host/ble_hs.h"
 #include "host/ble_gap.h"
+#include "host/ble_gatt.h"
+#include "host/ble_uuid.h"
 #include "host/ble_hs_id.h"
+#include "os/os_mbuf.h"
 
 static const char* TAG = "BRVD_BLE";
 
 static constexpr int SCAN_MS = 15000;
+static constexpr int32_t CONNECT_MS = 10000;
 static constexpr unsigned MAX_DEVICES = 128;
+static constexpr uint16_t kObdServiceUuid16 = 0x18F0;
+static constexpr uint16_t kObdRxCharUuid16 = 0x2AF0;
+static constexpr uint16_t kObdTxCharUuid16 = 0x2AF1;
 
 using namespace brvd::bluetooth;
 struct Entry {
     ble_addr_t addr;
     Device value;
+};
+
+enum class GattPhase {
+    Idle,
+    Connecting,
+    ExchangingMtu,
+    DiscoveringSvc,
+    DiscoveringChr,
+    DiscoveringDsc,
+    SubscribingCccd,
+    ElmInit,
+    Ready,
+    Disconnecting
 };
 
 static Entry devices[MAX_DEVICES]{};
@@ -33,12 +55,309 @@ static unsigned overflow_count = 0;
 static portMUX_TYPE registry_lock = portMUX_INITIALIZER_UNLOCKED;
 static Radio radio = Radio::Starting;
 static ble_npl_event scan_event;
+static ble_npl_event connect_event;
+static ble_npl_event disconnect_event;
 static bool scan_start_pending = false;
+
+// Shared GATT control/status (protected by registry_lock, short critical sections only).
+static GattPhase gatt_phase = GattPhase::Idle;
+static Link gatt_link = Link::Disconnected;
+static ble_addr_t gatt_target_addr{};
+static bool connect_pending = false;
+static bool disconnect_pending = false;
+static unsigned elm_step_seq = 0;
+static std::uint32_t elm_step_timeout_ms = 2500;
+
+// NimBLE-host-task-only GATT session state.
+static uint16_t gatt_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+static uint16_t negotiated_mtu = 23;
+static bool svc_found = false;
+static uint16_t svc_start_handle = 0;
+static uint16_t svc_end_handle = 0;
+static uint16_t rx_val_handle = 0;
+static uint16_t rx_end_handle = 0;
+static uint8_t rx_props = 0;
+static uint16_t tx_val_handle = 0;
+static uint8_t tx_props = 0;
+static uint16_t cccd_handle = 0;
+static ElmInit elm_init{};
 
 static void set_radio(Radio value) {
     portENTER_CRITICAL(&registry_lock);
     radio = value;
     portEXIT_CRITICAL(&registry_lock);
+}
+
+static void reset_gatt_handles() {
+    negotiated_mtu = 23;
+    svc_found = false;
+    svc_start_handle = 0;
+    svc_end_handle = 0;
+    rx_val_handle = 0;
+    rx_end_handle = 0;
+    rx_props = 0;
+    tx_val_handle = 0;
+    tx_props = 0;
+    cccd_handle = 0;
+    elm_init.reset();
+}
+
+static ble_uuid16_t make_uuid16(uint16_t value) {
+    ble_uuid16_t uuid{};
+    uuid.u.type = BLE_UUID_TYPE_16;
+    uuid.value = value;
+    return uuid;
+}
+
+static int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static bool parse_mac(const char* text, uint8_t out[6]) {
+    if (!text) return false;
+    for (int i = 0; i < 6; ++i) {
+        const int hi = hex_nibble(text[i * 3]);
+        const int lo = hex_nibble(text[i * 3 + 1]);
+        if (hi < 0 || lo < 0) return false;
+        if (i < 5 && text[i * 3 + 2] != ':') return false;
+        out[5 - i] = static_cast<uint8_t>(hi * 16 + lo);
+    }
+    return text[17] == '\0';
+}
+
+static void fail_gatt(uint16_t conn_handle) {
+    const bool has_conn = conn_handle != BLE_HS_CONN_HANDLE_NONE;
+    reset_gatt_handles();
+    portENTER_CRITICAL(&registry_lock);
+    gatt_link = Link::Failed;
+    gatt_phase = has_conn ? GattPhase::Disconnecting : GattPhase::Idle;
+    portEXIT_CRITICAL(&registry_lock);
+
+    if (has_conn) {
+        const int rc = ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        if (rc != 0) {
+            gatt_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+            portENTER_CRITICAL(&registry_lock);
+            gatt_phase = GattPhase::Idle;
+            portEXIT_CRITICAL(&registry_lock);
+            ESP_LOGW(TAG, "GATT_TERMINATE rc=%d", rc);
+        }
+    }
+}
+
+static int on_tx_written(uint16_t conn_handle,
+                         const struct ble_gatt_error* error,
+                         struct ble_gatt_attr*,
+                         void*) {
+    if (!error || error->status == 0) return 0;
+    ESP_LOGE(TAG, "ELM_TX_CB FAIL status=%u", error->status);
+    if (conn_handle == gatt_conn_handle) fail_gatt(conn_handle);
+    return 0;
+}
+
+static void send_next_elm_command(uint16_t conn_handle) {
+    const auto cmd = elm_init.current_command();
+    if (cmd.empty()) {
+        ESP_LOGE(TAG, "ELM_TX EMPTY_CMD");
+        fail_gatt(conn_handle);
+        return;
+    }
+    const auto timeout_ms = elm_init.current_timeout_ms();
+    elm_init.mark_sent();
+    portENTER_CRITICAL(&registry_lock);
+    ++elm_step_seq;
+    elm_step_timeout_ms = timeout_ms;
+    portEXIT_CRITICAL(&registry_lock);
+
+    int rc = 0;
+    if (tx_props & BLE_GATT_CHR_PROP_WRITE) {
+        rc = ble_gattc_write_flat(conn_handle, tx_val_handle,
+                                  cmd.data(), static_cast<uint16_t>(cmd.size()),
+                                  on_tx_written, nullptr);
+    } else {
+        rc = ble_gattc_write_no_rsp_flat(conn_handle, tx_val_handle,
+                                         cmd.data(), static_cast<uint16_t>(cmd.size()));
+    }
+    if (rc != 0) {
+        ESP_LOGE(TAG, "ELM_TX FAIL step=%u rc=%d", elm_init.step_index(), rc);
+        fail_gatt(conn_handle);
+    }
+}
+
+static int on_cccd_written(uint16_t conn_handle,
+                           const struct ble_gatt_error* error,
+                           struct ble_gatt_attr*,
+                           void*) {
+    if (conn_handle != gatt_conn_handle) return 0;
+    if (!error || error->status != 0) {
+        ESP_LOGE(TAG, "GATT_CCCD FAIL status=%u", error ? error->status : 0xFFFFu);
+        fail_gatt(conn_handle);
+        return 0;
+    }
+    ESP_LOGI(TAG, "GATT_CCCD PASS handle=%u", cccd_handle);
+    elm_init.begin();
+    portENTER_CRITICAL(&registry_lock);
+    gatt_phase = GattPhase::ElmInit;
+    portEXIT_CRITICAL(&registry_lock);
+    send_next_elm_command(conn_handle);
+    return 0;
+}
+
+static int on_dsc_discovered(uint16_t conn_handle,
+                             const struct ble_gatt_error* error,
+                             uint16_t,
+                             const struct ble_gatt_dsc* dsc,
+                             void*) {
+    if (conn_handle != gatt_conn_handle) return 0;
+    if (error && error->status == 0 && dsc) {
+        if (ble_uuid_u16(&dsc->uuid.u) == BLE_GATT_DSC_CLT_CFG_UUID16) {
+            cccd_handle = dsc->handle;
+        }
+        return 0;
+    }
+    if (!error || error->status != BLE_HS_EDONE) {
+        ESP_LOGE(TAG, "GATT_DSC FAIL status=%u", error ? error->status : 0xFFFFu);
+        fail_gatt(conn_handle);
+        return 0;
+    }
+    if (cccd_handle == 0) {
+        ESP_LOGE(TAG, "GATT_CCCD_2902 MISSING");
+        fail_gatt(conn_handle);
+        return 0;
+    }
+    portENTER_CRITICAL(&registry_lock);
+    gatt_phase = GattPhase::SubscribingCccd;
+    portEXIT_CRITICAL(&registry_lock);
+
+    const uint8_t value[2] = {
+        static_cast<uint8_t>((rx_props & BLE_GATT_CHR_PROP_NOTIFY) ? 0x01 : 0x02),
+        0x00
+    };
+    const int rc = ble_gattc_write_flat(conn_handle, cccd_handle, value, sizeof(value),
+                                        on_cccd_written, nullptr);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "GATT_CCCD_WRITE FAIL rc=%d", rc);
+        fail_gatt(conn_handle);
+    }
+    return 0;
+}
+
+static int on_chr_discovered(uint16_t conn_handle,
+                             const struct ble_gatt_error* error,
+                             const struct ble_gatt_chr* chr,
+                             void*) {
+    if (conn_handle != gatt_conn_handle) return 0;
+    if (error && error->status == 0 && chr) {
+        const uint16_t uuid16 = ble_uuid_u16(&chr->uuid.u);
+        if (rx_val_handle != 0 && chr->def_handle > rx_val_handle &&
+            static_cast<uint16_t>(chr->def_handle - 1) < rx_end_handle) {
+            rx_end_handle = static_cast<uint16_t>(chr->def_handle - 1);
+        }
+        if (uuid16 == kObdRxCharUuid16) {
+            rx_val_handle = chr->val_handle;
+            rx_end_handle = svc_end_handle;
+            rx_props = chr->properties;
+        } else if (uuid16 == kObdTxCharUuid16) {
+            tx_val_handle = chr->val_handle;
+            tx_props = chr->properties;
+        }
+        return 0;
+    }
+    if (!error || error->status != BLE_HS_EDONE) {
+        ESP_LOGE(TAG, "GATT_CHR FAIL status=%u", error ? error->status : 0xFFFFu);
+        fail_gatt(conn_handle);
+        return 0;
+    }
+    const bool rx_ok = rx_val_handle != 0 &&
+        (rx_props & (BLE_GATT_CHR_PROP_NOTIFY | BLE_GATT_CHR_PROP_INDICATE)) != 0;
+    const bool tx_ok = tx_val_handle != 0 &&
+        (tx_props & (BLE_GATT_CHR_PROP_WRITE | BLE_GATT_CHR_PROP_WRITE_NO_RSP)) != 0;
+    if (!rx_ok || !tx_ok || rx_val_handle >= rx_end_handle) {
+        ESP_LOGE(TAG, "GATT_CHRS INVALID rx_h=%u rx_props=0x%02x tx_h=%u tx_props=0x%02x",
+                 rx_val_handle, rx_props, tx_val_handle, tx_props);
+        fail_gatt(conn_handle);
+        return 0;
+    }
+    ESP_LOGI(TAG, "GATT_CHRS PASS rx_h=%u rx_props=0x%02x tx_h=%u tx_props=0x%02x",
+             rx_val_handle, rx_props, tx_val_handle, tx_props);
+
+    portENTER_CRITICAL(&registry_lock);
+    gatt_phase = GattPhase::DiscoveringDsc;
+    portEXIT_CRITICAL(&registry_lock);
+
+    const int rc = ble_gattc_disc_all_dscs(conn_handle, rx_val_handle, rx_end_handle,
+                                           on_dsc_discovered, nullptr);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "GATT_DSC_START FAIL rc=%d", rc);
+        fail_gatt(conn_handle);
+    }
+    return 0;
+}
+
+static int on_svc_discovered(uint16_t conn_handle,
+                             const struct ble_gatt_error* error,
+                             const struct ble_gatt_svc* service,
+                             void*) {
+    if (conn_handle != gatt_conn_handle) return 0;
+    if (error && error->status == 0 && service) {
+        svc_found = true;
+        svc_start_handle = service->start_handle;
+        svc_end_handle = service->end_handle;
+        return 0;
+    }
+    if (!error || error->status != BLE_HS_EDONE) {
+        ESP_LOGE(TAG, "GATT_SVC FAIL status=%u", error ? error->status : 0xFFFFu);
+        fail_gatt(conn_handle);
+        return 0;
+    }
+    if (!svc_found || svc_start_handle == 0 || svc_end_handle < svc_start_handle) {
+        ESP_LOGE(TAG, "GATT_SVC_18F0 MISSING");
+        fail_gatt(conn_handle);
+        return 0;
+    }
+    ESP_LOGI(TAG, "GATT_SVC_18F0 PASS handles=%u..%u", svc_start_handle, svc_end_handle);
+
+    portENTER_CRITICAL(&registry_lock);
+    gatt_phase = GattPhase::DiscoveringChr;
+    portEXIT_CRITICAL(&registry_lock);
+
+    const int rc = ble_gattc_disc_all_chrs(conn_handle, svc_start_handle, svc_end_handle,
+                                           on_chr_discovered, nullptr);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "GATT_CHR_START FAIL rc=%d", rc);
+        fail_gatt(conn_handle);
+    }
+    return 0;
+}
+
+static void start_service_discovery(uint16_t conn_handle) {
+    portENTER_CRITICAL(&registry_lock);
+    gatt_phase = GattPhase::DiscoveringSvc;
+    portEXIT_CRITICAL(&registry_lock);
+
+    const auto svc_uuid = make_uuid16(kObdServiceUuid16);
+    const int rc = ble_gattc_disc_svc_by_uuid(conn_handle, &svc_uuid.u,
+                                              on_svc_discovered, nullptr);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "GATT_SVC_START FAIL rc=%d", rc);
+        fail_gatt(conn_handle);
+    }
+}
+
+static int on_mtu_exchanged(uint16_t conn_handle,
+                            const struct ble_gatt_error* error,
+                            uint16_t mtu,
+                            void*) {
+    if (conn_handle != gatt_conn_handle) return 0;
+    if (error && error->status == 0 && mtu >= 23) {
+        negotiated_mtu = mtu;
+    }
+    ESP_LOGI(TAG, "GATT_MTU status=%u mtu=%u", error ? error->status : 0xFFFFu, negotiated_mtu);
+    start_service_discovery(conn_handle);
+    return 0;
 }
 
 static Page read_page(unsigned first) {
@@ -179,6 +498,118 @@ static int gap_event(struct ble_gap_event* event, void*)
         break;
 
     }
+    case BLE_GAP_EVENT_CONNECT: {
+        portENTER_CRITICAL(&registry_lock);
+        const bool expected = gatt_phase == GattPhase::Connecting;
+        portEXIT_CRITICAL(&registry_lock);
+
+        if (event->connect.status != 0) {
+            ESP_LOGE(TAG, "GATT_CONNECT FAIL status=%d", event->connect.status);
+            reset_gatt_handles();
+            portENTER_CRITICAL(&registry_lock);
+            if (gatt_phase == GattPhase::Connecting) {
+                gatt_phase = GattPhase::Idle;
+                gatt_link = Link::Failed;
+            }
+            portEXIT_CRITICAL(&registry_lock);
+            break;
+        }
+        if (!expected) {
+            ESP_LOGW(TAG, "GATT_CONNECT UNEXPECTED handle=%u; terminating", event->connect.conn_handle);
+            (void)ble_gap_terminate(event->connect.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+            break;
+        }
+        gatt_conn_handle = event->connect.conn_handle;
+        reset_gatt_handles();
+        ESP_LOGI(TAG, "GATT_CONNECT PASS handle=%u", gatt_conn_handle);
+
+        portENTER_CRITICAL(&registry_lock);
+        gatt_phase = GattPhase::ExchangingMtu;
+        portEXIT_CRITICAL(&registry_lock);
+
+        const int rc = ble_gattc_exchange_mtu(gatt_conn_handle, on_mtu_exchanged, nullptr);
+        if (rc != 0) {
+            ESP_LOGW(TAG, "GATT_MTU_START rc=%d; continuing with MTU=23", rc);
+            start_service_discovery(gatt_conn_handle);
+        }
+        break;
+    }
+
+    case BLE_GAP_EVENT_MTU: {
+        if (event->mtu.conn_handle == gatt_conn_handle && event->mtu.value >= 23) {
+            negotiated_mtu = event->mtu.value;
+            ESP_LOGI(TAG, "GATT_MTU_EVENT mtu=%u", negotiated_mtu);
+        }
+        break;
+    }
+
+    case BLE_GAP_EVENT_NOTIFY_RX: {
+        if (event->notify_rx.conn_handle != gatt_conn_handle ||
+            event->notify_rx.attr_handle != rx_val_handle ||
+            !event->notify_rx.om) {
+            break;
+        }
+        portENTER_CRITICAL(&registry_lock);
+        const bool in_elm_init = gatt_phase == GattPhase::ElmInit;
+        portEXIT_CRITICAL(&registry_lock);
+        if (!in_elm_init) break;
+
+        const uint16_t total = OS_MBUF_PKTLEN(event->notify_rx.om);
+        if (total == 0) break;
+        char chunk[256];
+        const uint16_t copy_len = total > sizeof(chunk) ? static_cast<uint16_t>(sizeof(chunk)) : total;
+        if (os_mbuf_copydata(event->notify_rx.om, 0, copy_len, chunk) != 0) {
+            ESP_LOGE(TAG, "GATT_NOTIFY_COPY FAIL");
+            fail_gatt(gatt_conn_handle);
+            break;
+        }
+        const auto next = elm_init.feed(std::string_view(chunk, copy_len));
+        if (next == ElmInitState::NextCommand) {
+            send_next_elm_command(gatt_conn_handle);
+        } else if (next == ElmInitState::Ready || next == ElmInitState::AdapterReadyNoEcu) {
+            const auto& info = elm_init.info();
+            ESP_LOGI(TAG,
+                     "ELM_INIT PASS banner=%s ecu=%s header=0x%08" PRIx32 " proto=%s pids00=0x%08" PRIx32 " mtu=%u",
+                     info.banner[0] ? info.banner : "(none)",
+                     info.ecu_online ? "ONLINE" : "OFFLINE",
+                     info.ecu_header,
+                     info.protocol[0] ? info.protocol : "(none)",
+                     info.supported_pids,
+                     negotiated_mtu);
+            portENTER_CRITICAL(&registry_lock);
+            gatt_phase = GattPhase::Ready;
+            gatt_link = Link::Connected;
+            portEXIT_CRITICAL(&registry_lock);
+        } else if (next == ElmInitState::Failed) {
+            ESP_LOGE(TAG, "ELM_INIT FAIL step=%u", elm_init.step_index());
+            fail_gatt(gatt_conn_handle);
+        }
+        break;
+    }
+
+    case BLE_GAP_EVENT_DISCONNECT: {
+        const uint16_t dropped = event->disconnect.conn.conn_handle;
+        if (dropped == gatt_conn_handle) {
+            gatt_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+            reset_gatt_handles();
+            portENTER_CRITICAL(&registry_lock);
+            const GattPhase prev = gatt_phase;
+            gatt_phase = GattPhase::Idle;
+            if (prev == GattPhase::Ready) {
+                gatt_link = Link::Disconnected;
+            } else if (prev == GattPhase::Disconnecting) {
+                if (gatt_link != Link::Failed && gatt_link != Link::TimedOut) {
+                    gatt_link = Link::Disconnected;
+                }
+            } else if (prev != GattPhase::Idle) {
+                gatt_link = Link::Failed;
+            }
+            portEXIT_CRITICAL(&registry_lock);
+        }
+        ESP_LOGI(TAG, "GATT_DISCONNECT reason=%d", event->disconnect.reason);
+        break;
+    }
+
     default:
         break;
     }
@@ -231,9 +662,171 @@ static void start_scan(ble_npl_event*) {
     ESP_LOGI(TAG, "SCAN_START PASS duration_ms=%d", SCAN_MS);
 }
 
+static void start_connect(ble_npl_event*) {
+    ble_addr_t target{};
+    portENTER_CRITICAL(&registry_lock);
+    if (!connect_pending || gatt_phase != GattPhase::Connecting || radio == Radio::Unavailable) {
+        connect_pending = false;
+        portEXIT_CRITICAL(&registry_lock);
+        return;
+    }
+    connect_pending = false;
+    target = gatt_target_addr;
+    portEXIT_CRITICAL(&registry_lock);
+
+    if (gatt_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+        ESP_LOGW(TAG, "GATT_CONNECT BUSY handle=%u", gatt_conn_handle);
+        fail_gatt(gatt_conn_handle);
+        return;
+    }
+
+    if (ble_gap_disc_active()) {
+        (void)ble_gap_disc_cancel();
+        portENTER_CRITICAL(&registry_lock);
+        if (radio == Radio::Scanning) radio = Radio::Ready;
+        portEXIT_CRITICAL(&registry_lock);
+    }
+
+    uint8_t own_addr_type = 0;
+    int rc = ble_hs_id_infer_auto(0, &own_addr_type);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "GATT_ADDR_INIT FAIL rc=%d", rc);
+        fail_gatt(BLE_HS_CONN_HANDLE_NONE);
+        return;
+    }
+
+    rc = ble_gap_connect(own_addr_type, &target, CONNECT_MS, nullptr, gap_event, nullptr);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "GATT_CONNECT_START FAIL rc=%d", rc);
+        fail_gatt(BLE_HS_CONN_HANDLE_NONE);
+        return;
+    }
+    ESP_LOGI(TAG, "GATT_CONNECT_START PASS type=%u", target.type);
+}
+
+static void start_disconnect(ble_npl_event*) {
+    portENTER_CRITICAL(&registry_lock);
+    if (!disconnect_pending) {
+        portEXIT_CRITICAL(&registry_lock);
+        return;
+    }
+    disconnect_pending = false;
+    const GattPhase phase = gatt_phase;
+    portEXIT_CRITICAL(&registry_lock);
+
+    reset_gatt_handles();
+    if (gatt_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+        const int rc = ble_gap_terminate(gatt_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        if (rc != 0) {
+            gatt_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+            portENTER_CRITICAL(&registry_lock);
+            gatt_phase = GattPhase::Idle;
+            portEXIT_CRITICAL(&registry_lock);
+            ESP_LOGW(TAG, "GATT_DISCONNECT_TERM rc=%d", rc);
+        }
+        return;
+    }
+    if (phase == GattPhase::Connecting || phase == GattPhase::Disconnecting) {
+        (void)ble_gap_conn_cancel();
+        portENTER_CRITICAL(&registry_lock);
+        gatt_phase = GattPhase::Idle;
+        portEXIT_CRITICAL(&registry_lock);
+    }
+}
+
+namespace {
+class GattTransport final : public ConnectionTransport {
+public:
+    void start(const Device& peer, bool, std::uint32_t now) override {
+        ble_addr_t addr{};
+        addr.type = static_cast<uint8_t>(peer.address_type);
+        if (!parse_mac(peer.address, addr.val)) {
+            portENTER_CRITICAL(&registry_lock);
+            gatt_phase = GattPhase::Idle;
+            gatt_link = Link::Failed;
+            portEXIT_CRITICAL(&registry_lock);
+            return;
+        }
+        bool enqueue = false;
+        portENTER_CRITICAL(&registry_lock);
+        gatt_target_addr = addr;
+        gatt_phase = GattPhase::Connecting;
+        gatt_link = Link::Connecting;
+        disconnect_pending = false;
+        elm_step_seq = 0;
+        elm_step_timeout_ms = 2500;
+        if (!connect_pending) {
+            connect_pending = true;
+            enqueue = true;
+        }
+        portEXIT_CRITICAL(&registry_lock);
+        observed_step_seq_ = 0;
+        observed_step_at_ = now;
+        if (enqueue) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &connect_event);
+    }
+
+    Link poll(std::uint32_t now) override {
+        GattPhase phase = GattPhase::Idle;
+        Link link = Link::Disconnected;
+        unsigned seq = 0;
+        std::uint32_t step_timeout = 2500;
+        portENTER_CRITICAL(&registry_lock);
+        phase = gatt_phase;
+        link = gatt_link;
+        seq = elm_step_seq;
+        step_timeout = elm_step_timeout_ms;
+        portEXIT_CRITICAL(&registry_lock);
+
+        if (phase == GattPhase::ElmInit) {
+            if (seq != observed_step_seq_) {
+                observed_step_seq_ = seq;
+                observed_step_at_ = now;
+            } else if (seq > 0 && now - observed_step_at_ >= step_timeout) {
+                request_disconnect(Link::TimedOut);
+                return Link::TimedOut;
+            }
+        } else {
+            observed_step_seq_ = 0;
+            observed_step_at_ = now;
+        }
+        return link;
+    }
+
+    void pair() override {}
+
+    void disconnect() override {
+        request_disconnect(Link::Disconnected);
+    }
+
+private:
+    static void request_disconnect(Link final_link) {
+        bool enqueue = false;
+        portENTER_CRITICAL(&registry_lock);
+        const bool was_active = gatt_phase != GattPhase::Idle || connect_pending;
+        connect_pending = false;
+        gatt_link = final_link;
+        if (was_active) {
+            gatt_phase = GattPhase::Disconnecting;
+            if (!disconnect_pending) {
+                disconnect_pending = true;
+                enqueue = true;
+            }
+        }
+        portEXIT_CRITICAL(&registry_lock);
+        if (enqueue) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &disconnect_event);
+    }
+
+    unsigned observed_step_seq_{0};
+    std::uint32_t observed_step_at_{0};
+};
+
+GattTransport gatt_transport{};
+} // namespace
+
 static void request_scan() {
     portENTER_CRITICAL(&registry_lock);
-    bool ready = radio == Radio::Ready || radio == Radio::ScanFailed;
+    bool ready = (radio == Radio::Ready || radio == Radio::ScanFailed) &&
+                 gatt_phase == GattPhase::Idle;
     if (ready) {
         radio = Radio::Scanning;
         scan_start_pending = true;
@@ -243,6 +836,8 @@ static void request_scan() {
 }
 
 Discovery brvd_ble_discovery() { return {read_page, request_scan}; }
+
+ConnectionTransport& brvd_ble_gatt_transport() { return gatt_transport; }
 
 static void on_sync() {
     ESP_LOGI(TAG, "NIMBLE_SYNC PASS");
@@ -255,9 +850,17 @@ static void on_sync() {
 
 static void on_reset(int reason)
 {
+    gatt_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+    reset_gatt_handles();
     portENTER_CRITICAL(&registry_lock);
     radio = Radio::Unavailable;
     scan_start_pending = false;
+    connect_pending = false;
+    disconnect_pending = false;
+    if (gatt_phase != GattPhase::Idle) {
+        gatt_link = Link::Failed;
+    }
+    gatt_phase = GattPhase::Idle;
     portEXIT_CRITICAL(&registry_lock);
     ESP_LOGE(TAG, "NIMBLE_RESET reason=%d", reason);
 }
@@ -272,8 +875,8 @@ static void host_task(void*)
 
 static void initialize_ble()
 {
-    ESP_LOGI(TAG, "BRVD P2.5.3 RC1 INTEGRATED BLE");
-    ESP_LOGI(TAG, "NO GATT / NO OBD / NO OTA REQUEST");
+    ESP_LOGI(TAG, "BRVD P2.6A INTEGRATED BLE GATT");
+    ESP_LOGI(TAG, "READ-ONLY ELM327 ATH1 INIT; NO DRIVE FOCUS LIVE BINDING");
 
     esp_err_t err = nvs_flash_init();
 
@@ -298,6 +901,8 @@ static void initialize_ble()
     ESP_LOGI(TAG, "NIMBLE_INIT PASS");
 
     ble_npl_event_init(&scan_event, start_scan, nullptr);
+    ble_npl_event_init(&connect_event, start_connect, nullptr);
+    ble_npl_event_init(&disconnect_event, start_disconnect, nullptr);
     ble_hs_cfg.reset_cb = on_reset;
     ble_hs_cfg.sync_cb = on_sync;
 

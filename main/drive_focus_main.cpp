@@ -27,7 +27,7 @@ constexpr std::uint32_t kExternal = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
 struct Firmware {
     brvd::display::Board board;
     brvd::bluetooth::SimulatedTransport simulated_link;
-    brvd::bluetooth::BluetoothView bluetooth{brvd_ble_discovery(), simulated_link};
+    brvd::bluetooth::BluetoothView bluetooth{brvd_ble_discovery(), brvd_ble_gatt_transport(), simulated_link};
     brvd::ui::Frames frames;
     brvd::ScenarioResult result;
     brvd::ui::View* view{};
@@ -136,9 +136,9 @@ void heartbeat(Firmware& state) {
 }
 
 extern "C" void app_main() {
-    ESP_LOGI(kTag, "BRVD P2.5.3 RC1 DRIVE_FOCUS_BLE firmware=%s IDF=%s",
+    ESP_LOGI(kTag, "BRVD P2.6A DRIVE_FOCUS_BLE_GATT firmware=%s IDF=%s",
              esp_app_get_description()->version, esp_app_get_description()->idf_ver);
-    ESP_LOGI(kTag, "800x480 RGB565; SIMULATED / BLE DISCOVERY / OBD MOCK; no vehicle connection");
+    ESP_LOGI(kTag, "800x480 RGB565; SIMULATED DRIVE FOCUS / LIVE BLE GATT ELM327 ATH1 INIT");
     auto* state = new (std::nothrow) Firmware;
     ESP_ERROR_CHECK(state ? ESP_OK : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(state->board.initialize());
