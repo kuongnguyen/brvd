@@ -65,7 +65,10 @@ struct Run {
         check(!app.pending()); check(app.last_result() == expected);
         record(request, app.last_result());
     }
-    void all() noexcept { for (auto pid : kAllowedPids) transact(request_text(Request{pid})); }
+    void all() noexcept {
+        constexpr std::array<std::uint8_t, 6> kBaselinePids{0x00, 0x05, 0x0c, 0x0d, 0x11, 0x42};
+        for (auto pid : kBaselinePids) transact(request_text(Request{pid}));
+    }
     void disconnect() noexcept {
         transport.disconnect(); check(app.tick() == Status::Disconnected);
         check(app.snapshot().connection == Connection::Disconnected);

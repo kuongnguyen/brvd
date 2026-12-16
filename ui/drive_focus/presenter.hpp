@@ -12,6 +12,7 @@ struct Reading {
 struct Model {
     std::array<Reading,5> readings{};
     bool connected=false;
+    bool live=false;
 };
 Model present(const Snapshot& snapshot) noexcept;
 }

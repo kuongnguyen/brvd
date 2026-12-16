@@ -5,7 +5,7 @@
 #include <optional>
 namespace brvd {
 constexpr std::size_t kResponseLimit = 256;
-constexpr std::array<std::uint8_t, 6> kAllowedPids{0x00, 0x05, 0x0c, 0x0d, 0x11, 0x42};
+constexpr std::array<std::uint8_t, 7> kAllowedPids{0x00, 0x05, 0x0c, 0x0d, 0x11, 0x42, 0x67};
 struct Request { std::uint8_t pid; };
 std::optional<Request> parse_request(std::string_view text) noexcept;
 std::string_view request_text(Request request) noexcept;

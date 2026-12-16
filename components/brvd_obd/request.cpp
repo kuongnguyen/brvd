@@ -27,6 +27,7 @@ std::string_view request_text(Request request) noexcept {
     switch (request.pid) {
     case 0x00: return "0100"; case 0x05: return "0105"; case 0x0c: return "010C";
     case 0x0d: return "010D"; case 0x11: return "0111"; case 0x42: return "0142";
+    case 0x67: return "0167";
     default: return {};
     }
 }

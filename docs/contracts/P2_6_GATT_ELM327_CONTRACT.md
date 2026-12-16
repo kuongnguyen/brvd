@@ -100,3 +100,34 @@ sent during `ElmInit`:
   deterministically: explicit `preferred_ecu` if configured, else `0x18DAF110`,
   else `0x7E8`, else the first valid ECU response. Duplicate frames from the
   same ECU are rejected as `Status::InvalidResponse`.
+
+## P2.6B Live Mode `01` Polling & Drive Focus Binding
+
+- `BleObdTransport` (`brvd::IObdTransport`) bridges `brvd::Application` to the
+  active BLE GATT link (`0x2AF1` TX / `0x2AF0` RX) only while `GattPhase::Ready`:
+  - `submit()` enforces `parse_request()` (7 read-only Mode `01` PIDs only),
+    appends `\r`, assigns a monotonic `transaction_id`, and dispatches GATT TX
+    on the NimBLE host event queue.
+  - `receive()` returns chunked RX bytes tagged with the active `transaction_id`
+    (discarding late bytes after `cancel()` and flagging `Status::Overflow` if
+    a single transaction exceeds `kResponseLimit = 256` bytes).
+  - Any BLE disconnect or NimBLE reset immediately clears the active OBD session
+    so `connected()` returns `false` and Drive Focus transitions all 5 readings
+    to `--` (`LIVE DISCONNECTED`).
+- `LivePoller` drives `brvd::Application` in `Source::Live` +
+  `HeaderMode::CanHeaders` (`preferred_ecu` from `ElmInit`, `1000 ms` per-PID
+  timeout):
+  - Selects `0105` if the `0100` capability bitmap sets bit `0x08000000`, else
+    selects `0167` (Honda BR-V ECM `18DAF110` bitmap `0xB63CA813` -> `0167`).
+  - Cycles sequentially through `010D` (Speed), `010C` (RPM), `0111` (Throttle),
+    `0167`/`0105` (Coolant), and `0142` (Control Module Voltage) with a `20 ms`
+    inter-frame gap so all 5 signals refresh well within the `2000 ms` `Stale`
+    threshold.
+  - On `ecu_online == false` or `>= 3` consecutive `NO DATA` /
+    `UNABLE TO CONNECT` / `STOPPED` replies (ignition OFF), switches to a
+    `2000 ms` backoff probing `0100` until the ECU comes back online.
+- Drive Focus (`ui/drive_focus/view.cpp`, `main/drive_focus_main.cpp`) preserves
+  the exact 46-object LVGL layout (`SIMULATED` / `BLE OFF` / `OBD MOCK` on boot
+  and in `Use simulator` mode), and updates existing badges in place to
+  `LIVE OBD` / `BLE ON` / `OBD LIVE` / `LIVE CONNECTED` (or `LIVE DISCONNECTED`
+  with `--` readings) once a live BLE session connects.

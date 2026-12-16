@@ -1,14 +1,35 @@
 #include "brvd/application.hpp"
 namespace brvd {
+void Application::configure(Source source, HeaderMode header_mode,
+                            std::uint32_t preferred_ecu, Millis request_timeout_ms) noexcept {
+    source_ = source;
+    header_mode_ = header_mode;
+    preferred_ecu_ = preferred_ecu;
+    request_timeout_ms_ = request_timeout_ms > 0 ? request_timeout_ms : 500;
+    telemetry_.set_source(source_);
+}
+void Application::reset() noexcept {
+    pending_ = false;
+    parser_.reset();
+    transport_.cancel();
+    lifecycle_ = Lifecycle{};
+    telemetry_ = Telemetry(2000, source_);
+    last_result_ = Status::NoResponse;
+}
 Status Application::initialize() noexcept {
     if (!lifecycle_.transition(LifecycleState::Initializing)) return Status::WrongState;
     if (transport_.connect() != Status::Ok) {
         lifecycle_.transition(LifecycleState::Failed);
         return Status::Disconnected;
     }
+    telemetry_.set_source(source_);
     telemetry_.connection(Connection::Connected, clock_.now());
     lifecycle_.transition(LifecycleState::Ready);
-    if (logger_) logger_->log("SIMULATED source; offline application ready");
+    if (logger_) {
+        logger_->log(source_ == Source::Live
+            ? "LIVE source; OBD application ready"
+            : "SIMULATED source; offline application ready");
+    }
     return Status::Ok;
 }
 Status Application::start() noexcept {
@@ -24,7 +45,7 @@ Status Application::tick() noexcept {
     }
     if (!pending_) return Status::Ok;
     const auto now = clock_.now();
-    if (now < requested_at_ || now - requested_at_ >= 500) {
+    if (now < requested_at_ || now - requested_at_ >= request_timeout_ms_) {
         transport_.cancel(); parser_.reset(); pending_ = false;
         telemetry_.note(request_.pid, Status::Timeout);
         last_result_ = Status::Timeout;
@@ -57,7 +78,7 @@ Status Application::request(std::string_view text) noexcept {
     if (submitted != Status::Ok) return submitted;
     request_ = *parsed;
     requested_at_ = clock_.now();
-    pending_ = parser_.begin(request_, transaction_) == Status::Ok;
+    pending_ = parser_.begin(request_, transaction_, header_mode_, preferred_ecu_) == Status::Ok;
     last_result_ = Status::NoResponse;
     if (!pending_) { transport_.cancel(); return Status::InvalidRequest; }
     return Status::Ok;
@@ -65,6 +86,7 @@ Status Application::request(std::string_view text) noexcept {
 Status Application::recover() noexcept {
     if (state() != LifecycleState::Degraded) return Status::WrongState;
     if (transport_.connect() != Status::Ok) return Status::Disconnected;
+    telemetry_.set_source(source_);
     telemetry_.connection(Connection::Connected, clock_.now());
     lifecycle_.transition(LifecycleState::Ready);
     return Status::Ok;

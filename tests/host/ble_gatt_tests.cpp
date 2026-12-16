@@ -1,6 +1,8 @@
 #include "ble_manager.hpp"
 #include "ble_registry_test_platform.hpp"
+#include "live_poller.hpp"
 
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -11,6 +13,7 @@
 
 using brvd::bluetooth::Device;
 using brvd::bluetooth::Link;
+using brvd::bluetooth::LivePoller;
 using brvd::bluetooth::Manager;
 using brvd::bluetooth::Radio;
 using brvd::bluetooth::SimulatedTransport;
@@ -121,6 +124,30 @@ void respond_to_elm(uint16_t conn_handle, const std::string& cmd) {
     }
     if (cmd == "ATDPN\r") {
         deliver_notify_chunks(conn_handle, 0x0012, "A7\r\r>");
+        return;
+    }
+    if (peer.ecu_offline) {
+        deliver_notify_chunks(conn_handle, 0x0012, "NO DATA\r\r>");
+        return;
+    }
+    if (cmd == "010D\r") {
+        deliver_notify_chunks(conn_handle, 0x0012, "18DAF11003410D00\r18DAF11E03410D00\r\r>");
+        return;
+    }
+    if (cmd == "010C\r") {
+        deliver_notify_chunks(conn_handle, 0x0012, "18DAF1EF04410C0BEC\r18DAF11004410C0BE8\r18DAF11E04410C0BE0\r\r>");
+        return;
+    }
+    if (cmd == "0111\r") {
+        deliver_notify_chunks(conn_handle, 0x0012, "18DAF11003411128\r\r>");
+        return;
+    }
+    if (cmd == "0167\r") {
+        deliver_notify_chunks(conn_handle, 0x0012, "18DAF110054167037D6E\r\r>");
+        return;
+    }
+    if (cmd == "0142\r") {
+        deliver_notify_chunks(conn_handle, 0x0012, "18DAF1EF044142378E\r18DAF1100441423831\r18DAF11E0441423769\r\r>");
         return;
     }
     deliver_notify_chunks(conn_handle, 0x0012, "?\r\r>");
@@ -538,5 +565,105 @@ int main() {
     check(detail[0] == '\0', "G7-R10 simulator keeps empty link_detail");
     manager.disconnect();
 
-    std::puts("G7-R01 through G7-R10 BLE GATT client & ELM327 ATH1 tests passed");
+    // G7-R11: P2.6B Live BleObdTransport allowlist enforcement + Honda BR-V LivePoller (0167 coolant).
+    manager.switch_source();
+    check(!manager.simulated() && !manager.active_link_simulated(), "G7-R11 back to live mode");
+    peer = PeerProfile{};
+    tx_log.clear();
+    manager.select(vgate_device());
+    manager.connect(40000);
+    drain_events();
+    emit_connect_ok(9);
+    manager.tick(40100);
+    check(manager.state() == Link::Connected && brvd_ble_obd_transport().connected(),
+          "G7-R11 GATT + BleObdTransport ready");
+
+    // Verify strict read-only allowlist enforcement at BleObdTransport::submit boundary.
+    {
+        std::uint64_t bad_id = 777;
+        check(brvd_ble_obd_transport().submit("04", bad_id) == brvd::Status::InvalidRequest && bad_id == 777,
+              "G7-R11 reject DTC clear 04");
+        check(brvd_ble_obd_transport().submit("ATZ", bad_id) == brvd::Status::InvalidRequest && bad_id == 777,
+              "G7-R11 reject arbitrary AT command");
+        check(brvd_ble_obd_transport().submit("0902", bad_id) == brvd::Status::InvalidRequest && bad_id == 777,
+              "G7-R11 reject non-allowlisted VIN 0902");
+    }
+
+    brvd::FakeClock clock;
+    clock.advance(40100);
+    LivePoller poller(clock, brvd_ble_obd_transport());
+    const auto elm_info = brvd_ble_elm_info();
+    check(elm_info.ecu_online && elm_info.ecu_header == 0x18DAF110u && elm_info.supported_pids == 0xB63CA813u,
+          "G7-R11 ElmInitInfo exported cleanly");
+
+    // Activate poller and complete 5 live Honda BR-V PIDs (010D, 010C, 0111, 0167, 0142).
+    tx_log.clear();
+    check(poller.step(true, elm_info), "G7-R11 poller activates");
+    check(poller.active() && poller.ecu_online() && poller.coolant_pid() == 0x67,
+          "G7-R11 selects 0167 when 0100 bit 5 is 0");
+    for (int i = 0; i < 5; ++i) {
+        poller.step(true, elm_info);
+        drain_events();
+        clock.advance(30);
+        check(poller.step(true, elm_info), "G7-R11 completes one live PID");
+        clock.advance(25);
+    }
+    const std::vector<std::string> expected_live_cmds = {"010D\r", "010C\r", "0111\r", "0167\r", "0142\r"};
+    check(tx_log == expected_live_cmds, "G7-R11 polled exact 5 Honda BR-V PIDs with 0167");
+    const auto snap = poller.snapshot();
+    check(snap.source == brvd::Source::Live && snap.connection == brvd::Connection::Connected,
+          "G7-R11 Snapshot marks Source::Live Connected");
+    check(snap.signals[0].validity == brvd::Validity::Valid && snap.signals[0].value == 0.0,
+          "G7-R11 live Speed 0 km/h");
+    check(snap.signals[1].validity == brvd::Validity::Valid && snap.signals[1].value == 762.0,
+          "G7-R11 live RPM 762 from ECM 18DAF110");
+    check(snap.signals[2].validity == brvd::Validity::Valid && snap.signals[2].value == 85.0,
+          "G7-R11 live Coolant 85 C from PID 0167");
+    check(snap.signals[3].validity == brvd::Validity::Valid &&
+          std::abs(snap.signals[3].value - (100.0 * 0x28 / 255.0)) < 1e-6,
+          "G7-R11 live Throttle 15.69%");
+    check(snap.signals[4].validity == brvd::Validity::Valid &&
+          std::abs(snap.signals[4].value - 14.385) < 1e-9,
+          "G7-R11 live ECU Voltage 14.385 V from ECM 18DAF110");
+
+    // G7-R12: Ignition-OFF NO DATA backoff (2000ms), ECU recovery, and BLE disconnect to Unavailable (--).
+    peer.ecu_offline = true;
+    for (int i = 0; i < 3; ++i) {
+        poller.step(true, elm_info);
+        drain_events();
+        clock.advance(30);
+        poller.step(true, elm_info);
+        clock.advance(60);
+    }
+    check(!poller.ecu_online(), "G7-R12 marks ECU offline after 3 consecutive NO DATA");
+    const std::size_t tx_before_backoff = tx_log.size();
+    clock.advance(1500);
+    poller.step(true, elm_info);
+    drain_events();
+    check(tx_log.size() == tx_before_backoff, "G7-R12 respects 2000ms backoff while ECU offline");
+
+    // Ignition back ON: 0100 probe recovers ECU online after 2000ms backoff.
+    peer.ecu_offline = false;
+    clock.advance(600);
+    poller.step(true, elm_info);
+    drain_events();
+    clock.advance(30);
+    check(poller.step(true, elm_info), "G7-R12 0100 probe completes");
+    check(tx_log.back() == "0100\r" && poller.ecu_online() && poller.coolant_pid() == 0x67,
+          "G7-R12 ECU recovered online with 0167");
+
+    // Spontaneous BLE disconnect clears BleObdTransport and transitions all Drive Focus signals to Unavailable.
+    emit_disconnect(9, 0x08);
+    check(!brvd_ble_obd_transport().connected(), "G7-R12 BleObdTransport disconnects immediately");
+    check(poller.step(false, brvd::bluetooth::ElmInitInfo{}), "G7-R12 poller handles disconnect");
+    const auto disconnected_snap = poller.snapshot();
+    check(disconnected_snap.source == brvd::Source::Live &&
+          disconnected_snap.connection == brvd::Connection::Disconnected,
+          "G7-R12 stays Source::Live Disconnected (no fake simulator reversion)");
+    for (std::size_t i = 0; i < 5; ++i) {
+        check(disconnected_snap.signals[i].validity == brvd::Validity::Unavailable,
+              "G7-R12 all signals Unavailable on BLE disconnect");
+    }
+
+    std::puts("G7-R01 through G7-R12 BLE GATT, ELM327 ATH1 & P2.6B LivePoller tests passed");
 }

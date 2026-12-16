@@ -1,6 +1,8 @@
 #include "ble_manager.hpp"
 #include "bluetooth_view.hpp"
+#include "brvd/esp_clock.hpp"
 #include "display_board.hpp"
+#include "live_poller.hpp"
 #include "scenario_frames.hpp"
 #include "view.hpp"
 
@@ -26,20 +28,25 @@ constexpr std::uint32_t kExternal = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
 
 struct Firmware {
     brvd::display::Board board;
+    brvd::EspClock clock;
     brvd::bluetooth::SimulatedTransport simulated_link;
     brvd::bluetooth::BluetoothView bluetooth{brvd_ble_discovery(), brvd_ble_gatt_transport(), simulated_link};
+    brvd::bluetooth::LivePoller poller{clock, brvd_ble_obd_transport()};
     brvd::ui::Frames frames;
     brvd::ScenarioResult result;
     brvd::ui::View* view{};
+    lv_obj_t* drive_screen{};
     lv_display_t* display{};
     void* pixels{};
     std::size_t scenario{}, index{};
-    std::uint32_t last_step{}, last_heartbeat{}, updates{}, unchanged{}, presses{}, releases{};
+    std::uint32_t last_step{}, last_live_render{}, last_live_log{}, last_heartbeat{};
+    std::uint32_t updates{}, unchanged{}, presses{}, releases{};
     brvd::display::Touch last_touch{};
     std::int64_t pending_update{}, present_us{}, max_present_us{}, data_to_present_us{}, max_latency_us{};
     std::int64_t update_us{}, refresh_us{};
     std::uint32_t dirty_pixels{};
     bool backlight_ready{};
+    bool live_mode{};
 };
 
 std::uint32_t ticks() { return static_cast<std::uint32_t>(esp_timer_get_time() / 1000); }
@@ -97,18 +104,26 @@ void select_scenario(Firmware& state, std::size_t selected) {
              state.result.signature, state.frames.count, state.result.checks);
 }
 
-void update_view(Firmware& state) {
-    const auto& frame = state.frames.values[state.index];
+void render_snapshot(Firmware& state, const brvd::Snapshot& snapshot, bool force_refresh) {
     const auto previous_frames = state.board.frames();
     state.dirty_pixels = 0;
     state.pending_update = esp_timer_get_time();
-    state.view->update(frame.snapshot);
+    state.view->update(snapshot);
     state.update_us = esp_timer_get_time() - state.pending_update;
-    const auto refresh_start = esp_timer_get_time();
-    lv_refr_now(state.display);
-    state.refresh_us = esp_timer_get_time() - refresh_start;
+    if (force_refresh || lv_screen_active() == state.drive_screen) {
+        const auto refresh_start = esp_timer_get_time();
+        lv_refr_now(state.display);
+        state.refresh_us = esp_timer_get_time() - refresh_start;
+    } else {
+        state.pending_update = 0;
+    }
     if (state.board.frames() == previous_frames) { ++state.unchanged; state.pending_update = 0; }
     ++state.updates;
+}
+
+void update_view(Firmware& state) {
+    const auto& frame = state.frames.values[state.index];
+    render_snapshot(state, frame.snapshot, true);
     const auto& readings = state.view->model().readings;
     ESP_LOGI(kTag, "SIM %.*s step=%zu fake_ms=%" PRIu64 " event=%s speed=%s/%s rpm=%s/%s coolant=%s/%s throttle=%s/%s voltage=%s/%s",
              static_cast<int>(brvd::kScenarioIds[state.scenario].size()), brvd::kScenarioIds[state.scenario].data(),
@@ -117,13 +132,36 @@ void update_view(Firmware& state) {
              readings[3].text.data(), readings[3].state, readings[4].text.data(), readings[4].state);
 }
 
+void update_live_view(Firmware& state, std::uint32_t now, bool log_now) {
+    const auto snapshot = state.poller.snapshot();
+    render_snapshot(state, snapshot, false);
+    if (log_now || now - state.last_live_log >= 1000) {
+        state.last_live_log = now;
+        const auto& readings = state.view->model().readings;
+        ESP_LOGI(kTag,
+                 "LIVE conn=%s ecu=%s cpid=0x%02x ok=%" PRIu32 " err=%" PRIu32
+                 " speed=%s/%s rpm=%s/%s coolant=%s/%s throttle=%s/%s voltage=%s/%s",
+                 snapshot.connection == brvd::Connection::Connected ? "ON" : "OFF",
+                 state.poller.ecu_online() ? "ON" : "OFF",
+                 static_cast<unsigned>(state.poller.coolant_pid()),
+                 state.poller.completed_polls(),
+                 state.poller.error_polls(),
+                 readings[0].text.data(), readings[0].state,
+                 readings[1].text.data(), readings[1].state,
+                 readings[2].text.data(), readings[2].state,
+                 readings[3].text.data(), readings[3].state,
+                 readings[4].text.data(), readings[4].state);
+    }
+}
+
 void heartbeat(Firmware& state) {
     lv_mem_monitor_t memory{};
     lv_mem_monitor(&memory);
-    ESP_LOGI(kTag, "Heartbeat uptime=%" PRIu32 "s scenario=%.*s step=%zu frames=%" PRIu32
+    ESP_LOGI(kTag, "Heartbeat uptime=%" PRIu32 "s mode=%s polls=%" PRIu32 "/%" PRIu32 " frames=%" PRIu32
              " updates=%" PRIu32 " unchanged=%" PRIu32 " heap_I=%zu heap_E=%zu min_I=%zu min_E=%zu lvgl_free=%zu objects=%u",
-             ticks() / 1000, static_cast<int>(brvd::kScenarioIds[state.scenario].size()),
-             brvd::kScenarioIds[state.scenario].data(), state.index, state.board.frames(), state.updates, state.unchanged,
+             ticks() / 1000, state.live_mode ? "LIVE" : "SIM",
+             state.poller.completed_polls(), state.poller.error_polls(),
+             state.board.frames(), state.updates, state.unchanged,
              heap_caps_get_free_size(kInternal), heap_caps_get_free_size(kExternal),
              heap_caps_get_minimum_free_size(kInternal), heap_caps_get_minimum_free_size(kExternal),
              memory.free_size, state.view->object_count());
@@ -136,9 +174,9 @@ void heartbeat(Firmware& state) {
 }
 
 extern "C" void app_main() {
-    ESP_LOGI(kTag, "BRVD P2.6A DRIVE_FOCUS_BLE_GATT firmware=%s IDF=%s",
+    ESP_LOGI(kTag, "BRVD P2.6B DRIVE_FOCUS_LIVE_OBD firmware=%s IDF=%s",
              esp_app_get_description()->version, esp_app_get_description()->idf_ver);
-    ESP_LOGI(kTag, "800x480 RGB565; SIMULATED DRIVE FOCUS / LIVE BLE GATT ELM327 ATH1 INIT");
+    ESP_LOGI(kTag, "800x480 RGB565; SIMULATED BOOT / LIVE BLE GATT ELM327 ATH1 + PID 0167");
     auto* state = new (std::nothrow) Firmware;
     ESP_ERROR_CHECK(state ? ESP_OK : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(state->board.initialize());
@@ -155,20 +193,21 @@ extern "C" void app_main() {
                            LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_user_data(state->display, state);
     lv_display_set_flush_cb(state->display, flush);
-    state->view = new (std::nothrow) brvd::ui::View(lv_screen_active());
+    state->drive_screen = lv_screen_active();
+    state->view = new (std::nothrow) brvd::ui::View(state->drive_screen);
     ESP_ERROR_CHECK(state->view ? ESP_OK : ESP_ERR_NO_MEM);
     select_scenario(*state, 0);
     update_view(*state);
     ESP_ERROR_CHECK(state->view->bounds_ok() ? ESP_OK : ESP_ERR_INVALID_SIZE);
-    state->bluetooth.mount(lv_screen_active());
+    state->bluetooth.mount(state->drive_screen);
     auto* input = lv_indev_create();
     ESP_ERROR_CHECK(input ? ESP_OK : ESP_ERR_NO_MEM);
     lv_indev_set_type(input, LV_INDEV_TYPE_POINTER);
     lv_indev_set_display(input, state->display);
     lv_indev_set_user_data(input, state);
     lv_indev_set_read_cb(input, read_touch);
-    state->last_step = state->last_heartbeat = ticks();
-    ESP_LOGI(kTag, "DRIVE_FOCUS_READY LVGL=9.4.0 GT911=0x%02x; existing scenarios cycle at 500 ms/recorded snapshot",
+    state->last_step = state->last_live_render = state->last_live_log = state->last_heartbeat = ticks();
+    ESP_LOGI(kTag, "DRIVE_FOCUS_READY LVGL=9.4.0 GT911=0x%02x; switches to LIVE OBD upon BLE GATT connect",
              state->board.touch_address());
     if (!brvd_ble_start()) {
         ESP_LOGE(kTag, "BLE task creation failed; Drive Focus remains active");
@@ -177,12 +216,34 @@ extern "C" void app_main() {
     for (;;) {
         const auto now = ticks();
         state->bluetooth.update(now);
-        if (now - state->last_step >= 500) {
+
+        const bool sim_selected = state->bluetooth.simulated_mode();
+        const bool link_ready = !sim_selected && brvd_ble_obd_transport().connected();
+        const auto elm_info = link_ready ? brvd_ble_elm_info() : brvd::bluetooth::ElmInitInfo{};
+        const bool poll_changed = state->poller.step(link_ready, elm_info);
+
+        if (sim_selected && state->live_mode) {
+            state->live_mode = false;
+            update_view(*state);
+            state->last_step = now;
+        } else if (link_ready && !state->live_mode) {
+            state->live_mode = true;
+            update_live_view(*state, now, true);
+            state->last_live_render = now;
+        }
+
+        if (state->live_mode) {
+            if (poll_changed || now - state->last_live_render >= 200) {
+                update_live_view(*state, now, poll_changed && !link_ready);
+                state->last_live_render = now;
+            }
+        } else if (now - state->last_step >= 500) {
             if (state->index + 1 < state->frames.count) ++state->index;
             else select_scenario(*state, (state->scenario + 1) % brvd::kScenarioIds.size());
             update_view(*state);
             state->last_step = now;
         }
+
         if (now - state->last_heartbeat >= 5000) { heartbeat(*state); state->last_heartbeat = now; }
         const auto delay = std::clamp<std::uint32_t>(lv_timer_handler(), 5, 20);
         vTaskDelay(pdMS_TO_TICKS(delay));

@@ -45,7 +45,8 @@ add_test(NAME G6_ble_registry COMMAND brvd_ble_registry_tests)
 add_executable(brvd_ble_gatt_tests ble_gatt_tests.cpp
     "${ROOT}/firmware/brvd_ble/ble_manager.cpp"
     "${ROOT}/firmware/brvd_ble/device_manager.cpp"
-    "${ROOT}/firmware/brvd_ble/elm_init.cpp")
+    "${ROOT}/firmware/brvd_ble/elm_init.cpp"
+    "${ROOT}/firmware/brvd_ble/live_poller.cpp")
 target_include_directories(brvd_ble_gatt_tests PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}" "${BLE_TEST_INCLUDES}" "${ROOT}/firmware/brvd_ble")
 target_link_libraries(brvd_ble_gatt_tests PRIVATE brvd_portable)

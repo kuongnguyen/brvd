@@ -77,6 +77,7 @@ void SimulatedObdTransport::generate() noexcept {
     case 0x0d: append_byte(values_.speed); break;
     case 0x11: append_byte(values_.throttle); break;
     case 0x42: append_byte(static_cast<std::uint8_t>(values_.voltage_raw >> 8)); append_byte(static_cast<std::uint8_t>(values_.voltage_raw)); break;
+    case 0x67: append_byte(0x01); append_byte(values_.coolant); append_byte(0x00); break;
     default: break; // submit validates the exact allowlist before generate.
     }
     response_[response_size_ - 1] = '\r';

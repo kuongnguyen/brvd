@@ -3,7 +3,7 @@ namespace brvd {
 std::optional<SignalId> signal_id(std::uint8_t pid) noexcept {
     switch (pid) {
     case 0x0d: return SignalId::Speed; case 0x0c: return SignalId::Rpm;
-    case 0x05: return SignalId::Coolant; case 0x11: return SignalId::Throttle;
+    case 0x05: case 0x67: return SignalId::Coolant; case 0x11: return SignalId::Throttle;
     case 0x42: return SignalId::ModuleVoltage; default: return std::nullopt;
     }
 }

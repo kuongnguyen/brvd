@@ -26,9 +26,9 @@ View::View(lv_obj_t* screen):screen_(screen){
     rectangle(0,0,800,48,panel);rectangle(0,47,800,1,edge);rectangle(0,47,292,2,cyan);
     rectangle(112,8,180,32,track,5);
     label("BRVD",16,13,80,24,&lv_font_montserrat_20,primary,false);
-    label("SIMULATED",112,13,180,24,&lv_font_montserrat_20,cyan);
-    label("BLE OFF",510,14,110,22,&lv_font_montserrat_18);
-    label("OBD MOCK",642,14,142,22,&lv_font_montserrat_18);
+    source_badge_=label("SIMULATED",112,13,180,24,&lv_font_montserrat_20,cyan);
+    ble_badge_=label("BLE OFF",510,14,110,22,&lv_font_montserrat_18);
+    obd_badge_=label("OBD MOCK",642,14,142,22,&lv_font_montserrat_18);
     for(int i=0;i<2;++i){
         const int x=i==0?16:552;
         auto* arc=lv_arc_create(screen_);arcs_[i]=arc;
@@ -60,7 +60,7 @@ View::View(lv_obj_t* screen):screen_(screen){
         if(i==0){rectangle(x+14,434,220,4,track);bar_=rectangle(x+14,434,0,4,cyan);}
     }
     rectangle(16,448,768,1,edge);
-    label("OFFLINE SIMULATION / TRIP NOT IMPLEMENTED",16,456,768,22,&lv_font_montserrat_16);
+    footer_=label("OFFLINE SIMULATION / TRIP NOT IMPLEMENTED",16,456,768,22,&lv_font_montserrat_16);
 }
 void View::update(const Snapshot& snapshot){
     const auto next=present(snapshot);
@@ -75,7 +75,13 @@ void View::update(const Snapshot& snapshot){
         if(i==1 || i==2){if(!initialized_ || value.sweep!=old.sweep)lv_arc_set_value(arcs_[i-1],value.sweep);}
         if(i==3 && (!initialized_ || value.sweep!=old.sweep))lv_obj_set_width(bar_,220*value.sweep/10000);
     }
-    if(!initialized_ || next.connected!=previous_.connected)lv_label_set_text(connection_,next.connected?"MOCK CONNECTED":"MOCK DISCONNECTED");
+    if(!initialized_ || next.connected!=previous_.connected || next.live!=previous_.live){
+        lv_label_set_text(source_badge_,next.live?"LIVE OBD":"SIMULATED");
+        lv_label_set_text(ble_badge_,(next.live && next.connected)?"BLE ON":"BLE OFF");
+        lv_label_set_text(obd_badge_,next.live?"OBD LIVE":"OBD MOCK");
+        lv_label_set_text(connection_,next.live?(next.connected?"LIVE CONNECTED":"LIVE DISCONNECTED"):(next.connected?"MOCK CONNECTED":"MOCK DISCONNECTED"));
+        lv_label_set_text(footer_,next.live?"AUXILIARY LIVE OBD / TRIP NOT IMPLEMENTED":"OFFLINE SIMULATION / TRIP NOT IMPLEMENTED");
+    }
     previous_=next;initialized_=true;
 }
 bool View::bounds_ok() const {

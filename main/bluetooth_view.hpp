@@ -11,6 +11,7 @@ public:
         : manager(discovery, live_connection, simulated_connection) {}
     void mount(lv_obj_t* drive);
     void update(std::uint32_t now);
+    bool simulated_mode() const { return manager.simulated(); }
 private:
     Manager manager;
     lv_obj_t *home{}, *screen{}, *entry{}, *back{}, *source{}, *scan{}, *previous{}, *next{};

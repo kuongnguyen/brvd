@@ -24,7 +24,9 @@ struct Snapshot {
 };
 class Telemetry {
 public:
-    explicit Telemetry(Millis stale_after = 2000) noexcept : stale_after_(stale_after) {}
+    explicit Telemetry(Millis stale_after = 2000, Source source = Source::Simulated) noexcept
+        : stale_after_(stale_after) { snapshot_.source = source; }
+    void set_source(Source source) noexcept { snapshot_.source = source; }
     void connection(Connection connection, Millis now) noexcept;
     Status apply(const Decoded& decoded, Millis now) noexcept;
     void note(std::uint8_t pid, Status status) noexcept;

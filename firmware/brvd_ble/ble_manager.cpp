@@ -4,8 +4,9 @@
 #include "freertos/task.h"
 
 #include <cinttypes>
-#include <cstring>
 #include <cstdio>
+#include <cstring>
+#include <limits>
 #include "nimble/nimble_npl.h"
 #include "esp_log.h"
 #include "nvs_flash.h"
@@ -57,6 +58,7 @@ static Radio radio = Radio::Starting;
 static ble_npl_event scan_event;
 static ble_npl_event connect_event;
 static ble_npl_event disconnect_event;
+static ble_npl_event obd_tx_event;
 static bool scan_start_pending = false;
 
 // Shared GATT control/status (protected by registry_lock, short critical sections only).
@@ -69,6 +71,18 @@ static unsigned elm_step_seq = 0;
 static std::uint32_t elm_step_timeout_ms = 2500;
 static unsigned elm_step_rx_bytes = 0;
 static char gatt_detail[96]{};
+
+// Shared live Mode 01 OBD transport buffers (protected by registry_lock).
+static ElmInitInfo ready_elm_info{};
+static bool obd_tx_pending = false;
+static char obd_tx_buf[8]{};
+static uint16_t obd_tx_len = 0;
+static std::uint64_t obd_tx_seq = 0;
+static std::uint64_t obd_active_tx = 0;
+static bool obd_rx_overflow = false;
+static char obd_rx_buf[brvd::kResponseLimit]{};
+static std::size_t obd_rx_len = 0;
+static std::uint64_t obd_rx_tx_id = 0;
 
 // NimBLE-host-task-only GATT session state.
 static uint16_t gatt_conn_handle = BLE_HS_CONN_HANDLE_NONE;
@@ -83,6 +97,16 @@ static uint16_t tx_val_handle = 0;
 static uint8_t tx_props = 0;
 static uint16_t cccd_handle = 0;
 static ElmInit elm_init{};
+
+static void clear_obd_session_locked() {
+    ready_elm_info = {};
+    obd_tx_pending = false;
+    obd_tx_len = 0;
+    obd_active_tx = 0;
+    obd_rx_overflow = false;
+    obd_rx_len = 0;
+    obd_rx_tx_id = 0;
+}
 
 static void set_radio(Radio value) {
     portENTER_CRITICAL(&registry_lock);
@@ -144,6 +168,7 @@ static void fail_gatt(uint16_t conn_handle) {
     const bool has_conn = conn_handle != BLE_HS_CONN_HANDLE_NONE;
     reset_gatt_handles();
     portENTER_CRITICAL(&registry_lock);
+    clear_obd_session_locked();
     gatt_link = Link::Failed;
     gatt_phase = has_conn ? GattPhase::Disconnecting : GattPhase::Idle;
     portEXIT_CRITICAL(&registry_lock);
@@ -615,20 +640,40 @@ static int gap_event(struct ble_gap_event* event, void*)
             break;
         }
         portENTER_CRITICAL(&registry_lock);
-        const bool in_elm_init = gatt_phase == GattPhase::ElmInit;
+        const GattPhase phase = gatt_phase;
         portEXIT_CRITICAL(&registry_lock);
-        if (!in_elm_init) break;
+        if (phase != GattPhase::ElmInit && phase != GattPhase::Ready) break;
 
         const uint16_t total = OS_MBUF_PKTLEN(event->notify_rx.om);
         if (total == 0) break;
         char chunk[256];
         const uint16_t copy_len = total > sizeof(chunk) ? static_cast<uint16_t>(sizeof(chunk)) : total;
         if (os_mbuf_copydata(event->notify_rx.om, 0, copy_len, chunk) != 0) {
-            set_gatt_detail("ERR: notify copy");
-            ESP_LOGE(TAG, "GATT_NOTIFY_COPY FAIL");
-            fail_gatt(gatt_conn_handle);
+            if (phase == GattPhase::ElmInit) {
+                set_gatt_detail("ERR: notify copy");
+                ESP_LOGE(TAG, "GATT_NOTIFY_COPY FAIL");
+                fail_gatt(gatt_conn_handle);
+            } else {
+                ESP_LOGW(TAG, "OBD_NOTIFY_COPY FAIL");
+            }
             break;
         }
+        if (phase == GattPhase::Ready) {
+            portENTER_CRITICAL(&registry_lock);
+            if (gatt_phase == GattPhase::Ready && obd_active_tx != 0) {
+                if (total > sizeof(chunk) || obd_rx_len + copy_len > sizeof(obd_rx_buf)) {
+                    obd_rx_overflow = true;
+                    obd_rx_len = 0;
+                } else if (!obd_rx_overflow) {
+                    std::memcpy(obd_rx_buf + obd_rx_len, chunk, copy_len);
+                    obd_rx_len += copy_len;
+                    obd_rx_tx_id = obd_active_tx;
+                }
+            }
+            portEXIT_CRITICAL(&registry_lock);
+            break;
+        }
+
         const auto next = elm_init.feed(std::string_view(chunk, copy_len));
         const unsigned buffered = static_cast<unsigned>(elm_init.buffered_bytes());
         portENTER_CRITICAL(&registry_lock);
@@ -667,6 +712,8 @@ static int gap_event(struct ble_gap_event* event, void*)
                      info.supported_pids,
                      negotiated_mtu);
             portENTER_CRITICAL(&registry_lock);
+            clear_obd_session_locked();
+            ready_elm_info = info;
             gatt_phase = GattPhase::Ready;
             gatt_link = Link::Connected;
             portEXIT_CRITICAL(&registry_lock);
@@ -693,6 +740,7 @@ static int gap_event(struct ble_gap_event* event, void*)
             reset_gatt_handles();
             portENTER_CRITICAL(&registry_lock);
             const GattPhase prev = gatt_phase;
+            clear_obd_session_locked();
             gatt_phase = GattPhase::Idle;
             if (prev == GattPhase::Ready) {
                 gatt_link = Link::Disconnected;
@@ -938,6 +986,7 @@ private:
         portENTER_CRITICAL(&registry_lock);
         const bool was_active = gatt_phase != GattPhase::Idle || connect_pending;
         connect_pending = false;
+        clear_obd_session_locked();
         gatt_link = final_link;
         if (was_active) {
             gatt_phase = GattPhase::Disconnecting;
@@ -954,7 +1003,137 @@ private:
     std::uint32_t observed_step_at_{0};
 };
 
+static int on_obd_tx_written(uint16_t,
+                             const struct ble_gatt_error* error,
+                             struct ble_gatt_attr*,
+                             void*) {
+    if (error && error->status != 0) {
+        ESP_LOGW(TAG, "OBD_TX_CB FAIL status=%u", error->status);
+    }
+    return 0;
+}
+
+static void start_obd_tx(ble_npl_event*) {
+    char payload[sizeof(obd_tx_buf)]{};
+    uint16_t len = 0;
+    portENTER_CRITICAL(&registry_lock);
+    const bool ready = gatt_phase == GattPhase::Ready && obd_tx_pending && obd_active_tx != 0;
+    if (ready) {
+        obd_tx_pending = false;
+        len = obd_tx_len;
+        std::memcpy(payload, obd_tx_buf, len);
+    } else {
+        obd_tx_pending = false;
+    }
+    portEXIT_CRITICAL(&registry_lock);
+
+    if (!ready || len == 0 || gatt_conn_handle == BLE_HS_CONN_HANDLE_NONE || tx_val_handle == 0) {
+        return;
+    }
+    int rc = 0;
+    if (tx_props & BLE_GATT_CHR_PROP_WRITE) {
+        rc = ble_gattc_write_flat(gatt_conn_handle, tx_val_handle,
+                                  payload, len, on_obd_tx_written, nullptr);
+    } else {
+        rc = ble_gattc_write_no_rsp_flat(gatt_conn_handle, tx_val_handle, payload, len);
+    }
+    if (rc != 0) {
+        ESP_LOGW(TAG, "OBD_TX FAIL rc=%d", rc);
+    }
+}
+
+class BleObdTransport final : public brvd::IObdTransport {
+public:
+    brvd::Status connect() noexcept override {
+        return connected() ? brvd::Status::Ok : brvd::Status::Disconnected;
+    }
+
+    void disconnect() noexcept override {
+        cancel();
+    }
+
+    bool connected() const noexcept override {
+        portENTER_CRITICAL(&registry_lock);
+        const bool ok = gatt_phase == GattPhase::Ready;
+        portEXIT_CRITICAL(&registry_lock);
+        return ok;
+    }
+
+    brvd::Status submit(std::string_view request, std::uint64_t& transaction) noexcept override {
+        const auto parsed = brvd::parse_request(request);
+        if (!parsed) return brvd::Status::InvalidRequest;
+        const auto canonical = brvd::request_text(*parsed);
+        if (canonical.empty() || canonical.size() + 1 > sizeof(obd_tx_buf)) {
+            return brvd::Status::InvalidRequest;
+        }
+
+        portENTER_CRITICAL(&registry_lock);
+        if (gatt_phase != GattPhase::Ready) {
+            portEXIT_CRITICAL(&registry_lock);
+            return brvd::Status::Disconnected;
+        }
+        if (obd_active_tx != 0) {
+            portEXIT_CRITICAL(&registry_lock);
+            return brvd::Status::Busy;
+        }
+        if (obd_tx_seq == std::numeric_limits<std::uint64_t>::max()) {
+            portEXIT_CRITICAL(&registry_lock);
+            return brvd::Status::Exhausted;
+        }
+        std::memcpy(obd_tx_buf, canonical.data(), canonical.size());
+        obd_tx_buf[canonical.size()] = '\r';
+        obd_tx_len = static_cast<uint16_t>(canonical.size() + 1);
+        ++obd_tx_seq;
+        obd_active_tx = obd_tx_seq;
+        obd_tx_pending = true;
+        obd_rx_overflow = false;
+        obd_rx_len = 0;
+        obd_rx_tx_id = 0;
+        transaction = obd_tx_seq;
+        portEXIT_CRITICAL(&registry_lock);
+
+        ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &obd_tx_event);
+        return brvd::Status::Ok;
+    }
+
+    brvd::Status receive(brvd::ResponseChunk& chunk) noexcept override {
+        chunk = {};
+        portENTER_CRITICAL(&registry_lock);
+        if (gatt_phase != GattPhase::Ready) {
+            portEXIT_CRITICAL(&registry_lock);
+            return brvd::Status::Disconnected;
+        }
+        if (obd_rx_overflow) {
+            obd_rx_overflow = false;
+            obd_rx_len = 0;
+            portEXIT_CRITICAL(&registry_lock);
+            return brvd::Status::Overflow;
+        }
+        if (obd_rx_len == 0) {
+            portEXIT_CRITICAL(&registry_lock);
+            return brvd::Status::NoResponse;
+        }
+        chunk.transaction = obd_rx_tx_id;
+        chunk.size = obd_rx_len;
+        std::memcpy(chunk.bytes.data(), obd_rx_buf, obd_rx_len);
+        obd_rx_len = 0;
+        portEXIT_CRITICAL(&registry_lock);
+        return brvd::Status::Ok;
+    }
+
+    void cancel() noexcept override {
+        portENTER_CRITICAL(&registry_lock);
+        obd_active_tx = 0;
+        obd_tx_pending = false;
+        obd_rx_overflow = false;
+        obd_rx_len = 0;
+        obd_rx_tx_id = 0;
+        portEXIT_CRITICAL(&registry_lock);
+    }
+};
+
 GattTransport gatt_transport{};
+BleObdTransport ble_obd_transport{};
 } // namespace
 
 static void request_scan() {
@@ -973,6 +1152,16 @@ Discovery brvd_ble_discovery() { return {read_page, request_scan}; }
 
 ConnectionTransport& brvd_ble_gatt_transport() { return gatt_transport; }
 
+brvd::IObdTransport& brvd_ble_obd_transport() { return ble_obd_transport; }
+
+ElmInitInfo brvd_ble_elm_info() {
+    ElmInitInfo copy{};
+    portENTER_CRITICAL(&registry_lock);
+    copy = ready_elm_info;
+    portEXIT_CRITICAL(&registry_lock);
+    return copy;
+}
+
 static void on_sync() {
     ESP_LOGI(TAG, "NIMBLE_SYNC PASS");
     portENTER_CRITICAL(&registry_lock);
@@ -988,6 +1177,7 @@ static void on_reset(int reason)
     reset_gatt_handles();
     portENTER_CRITICAL(&registry_lock);
     const bool was_active = gatt_phase != GattPhase::Idle;
+    clear_obd_session_locked();
     radio = Radio::Unavailable;
     scan_start_pending = false;
     connect_pending = false;
@@ -1013,8 +1203,8 @@ static void host_task(void*)
 
 static void initialize_ble()
 {
-    ESP_LOGI(TAG, "BRVD P2.6A INTEGRATED BLE GATT");
-    ESP_LOGI(TAG, "READ-ONLY ELM327 ATH1 INIT; NO DRIVE FOCUS LIVE BINDING");
+    ESP_LOGI(TAG, "BRVD P2.6B INTEGRATED BLE GATT & LIVE OBD");
+    ESP_LOGI(TAG, "READ-ONLY ELM327 ATH1 INIT + ALLOWLISTED MODE 01 LIVE POLLING");
 
     esp_err_t err = nvs_flash_init();
 
@@ -1041,6 +1231,7 @@ static void initialize_ble()
     ble_npl_event_init(&scan_event, start_scan, nullptr);
     ble_npl_event_init(&connect_event, start_connect, nullptr);
     ble_npl_event_init(&disconnect_event, start_disconnect, nullptr);
+    ble_npl_event_init(&obd_tx_event, start_obd_tx, nullptr);
     ble_hs_cfg.reset_cb = on_reset;
     ble_hs_cfg.sync_cb = on_sync;
 
