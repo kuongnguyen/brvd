@@ -33,6 +33,7 @@ static unsigned overflow_count = 0;
 static portMUX_TYPE registry_lock = portMUX_INITIALIZER_UNLOCKED;
 static Radio radio = Radio::Starting;
 static ble_npl_event scan_event;
+static bool scan_start_pending = false;
 
 static void set_radio(Radio value) {
     portENTER_CRITICAL(&registry_lock);
@@ -187,10 +188,11 @@ static int gap_event(struct ble_gap_event* event, void*)
 
 static void start_scan(ble_npl_event*) {
     portENTER_CRITICAL(&registry_lock);
-    if (radio != Radio::Scanning) {
+    if (radio != Radio::Scanning || !scan_start_pending) {
         portEXIT_CRITICAL(&registry_lock);
         return;
     }
+    scan_start_pending = false;
     device_count = 0;
     portEXIT_CRITICAL(&registry_lock);
     report_count = overflow_count = 0;
@@ -232,7 +234,10 @@ static void start_scan(ble_npl_event*) {
 static void request_scan() {
     portENTER_CRITICAL(&registry_lock);
     bool ready = radio == Radio::Ready || radio == Radio::ScanFailed;
-    if (ready) radio = Radio::Scanning;
+    if (ready) {
+        radio = Radio::Scanning;
+        scan_start_pending = true;
+    }
     portEXIT_CRITICAL(&registry_lock);
     if (ready) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &scan_event);
 }
@@ -241,13 +246,19 @@ Discovery brvd_ble_discovery() { return {read_page, request_scan}; }
 
 static void on_sync() {
     ESP_LOGI(TAG, "NIMBLE_SYNC PASS");
-    set_radio(Radio::Scanning);
+    portENTER_CRITICAL(&registry_lock);
+    radio = Radio::Scanning;
+    scan_start_pending = true;
+    portEXIT_CRITICAL(&registry_lock);
     start_scan(nullptr);
 }
 
 static void on_reset(int reason)
 {
-    set_radio(Radio::Unavailable);
+    portENTER_CRITICAL(&registry_lock);
+    radio = Radio::Unavailable;
+    scan_start_pending = false;
+    portEXIT_CRITICAL(&registry_lock);
     ESP_LOGE(TAG, "NIMBLE_RESET reason=%d", reason);
 }
 

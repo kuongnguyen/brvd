@@ -1,3 +1,5 @@
+#include "ble_manager.hpp"
+#include "bluetooth_view.hpp"
 #include "display_board.hpp"
 #include "scenario_frames.hpp"
 #include "view.hpp"
@@ -24,6 +26,8 @@ constexpr std::uint32_t kExternal = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
 
 struct Firmware {
     brvd::display::Board board;
+    brvd::bluetooth::SimulatedTransport simulated_link;
+    brvd::bluetooth::BluetoothView bluetooth{brvd_ble_discovery(), simulated_link};
     brvd::ui::Frames frames;
     brvd::ScenarioResult result;
     brvd::ui::View* view{};
@@ -75,7 +79,7 @@ void read_touch(lv_indev_t* input, lv_indev_data_t* data) {
     if (sample.pressed != state->last_touch.pressed) {
         if (sample.pressed) ++state->presses;
         else ++state->releases;
-        ESP_LOGI(kTag, "Touch %s logical=%" PRId32 ",%" PRId32 "; accepted canvas is display-only",
+        ESP_LOGI(kTag, "Touch %s logical=%" PRId32 ",%" PRId32 "",
                  sample.pressed ? "PRESS" : "RELEASE", static_cast<std::int32_t>(data->point.x),
                  static_cast<std::int32_t>(data->point.y));
     }
@@ -132,9 +136,9 @@ void heartbeat(Firmware& state) {
 }
 
 extern "C" void app_main() {
-    ESP_LOGI(kTag, "BRVD P2.4 RC1 DRIVE_FOCUS_OFFLINE firmware=%s IDF=%s",
+    ESP_LOGI(kTag, "BRVD P2.5.3 RC1 DRIVE_FOCUS_BLE firmware=%s IDF=%s",
              esp_app_get_description()->version, esp_app_get_description()->idf_ver);
-    ESP_LOGI(kTag, "800x480 RGB565; SIMULATED / BLE OFF / OBD MOCK; no vehicle connection");
+    ESP_LOGI(kTag, "800x480 RGB565; SIMULATED / BLE DISCOVERY / OBD MOCK; no vehicle connection");
     auto* state = new (std::nothrow) Firmware;
     ESP_ERROR_CHECK(state ? ESP_OK : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(state->board.initialize());
@@ -156,6 +160,7 @@ extern "C" void app_main() {
     select_scenario(*state, 0);
     update_view(*state);
     ESP_ERROR_CHECK(state->view->bounds_ok() ? ESP_OK : ESP_ERR_INVALID_SIZE);
+    state->bluetooth.mount(lv_screen_active());
     auto* input = lv_indev_create();
     ESP_ERROR_CHECK(input ? ESP_OK : ESP_ERR_NO_MEM);
     lv_indev_set_type(input, LV_INDEV_TYPE_POINTER);
@@ -165,8 +170,13 @@ extern "C" void app_main() {
     state->last_step = state->last_heartbeat = ticks();
     ESP_LOGI(kTag, "DRIVE_FOCUS_READY LVGL=9.4.0 GT911=0x%02x; existing scenarios cycle at 500 ms/recorded snapshot",
              state->board.touch_address());
+    if (!brvd_ble_start()) {
+        ESP_LOGE(kTag, "BLE task creation failed; Drive Focus remains active");
+    }
+
     for (;;) {
         const auto now = ticks();
+        state->bluetooth.update(now);
         if (now - state->last_step >= 500) {
             if (state->index + 1 < state->frames.count) ++state->index;
             else select_scenario(*state, (state->scenario + 1) % brvd::kScenarioIds.size());

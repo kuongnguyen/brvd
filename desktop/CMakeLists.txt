@@ -78,3 +78,11 @@ foreach(case format validity bounds reuse)
   add_test(NAME U3_${case} COMMAND brvd_ui_tests ${case})
   set_tests_properties(U3_${case} PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy;BRVD_TEST_CAPTURE_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/U3-extreme-${case}" WORKING_DIRECTORY "${ROOT}" TIMEOUT 60)
 endforeach()
+
+add_executable(brvd_bluetooth_tests bluetooth_tests.cpp
+  "${ROOT}/main/bluetooth_view.cpp" "${ROOT}/firmware/brvd_ble/device_manager.cpp")
+target_include_directories(brvd_bluetooth_tests PRIVATE "${ROOT}/main" "${ROOT}/firmware/brvd_ble")
+target_link_libraries(brvd_bluetooth_tests PRIVATE brvd_host brvd_view)
+set_target_properties(brvd_bluetooth_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
+add_test(NAME P253_device_manager COMMAND brvd_bluetooth_tests)
+set_tests_properties(P253_device_manager PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy" TIMEOUT 30)

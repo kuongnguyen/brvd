@@ -25,7 +25,8 @@ BRVD remains supplementary to the original instrument cluster.
 | P2.2 hardware bring-up | ACCEPTED & CLOSED |
 | P2.3 LCD/touch bring-up | ACCEPTED & CLOSED |
 | P2.4 RC1 firmware integration | ACCEPTED & CLOSED; checkpoint `p2.4-rc1-accepted` |
-| P2.5.1 and later phases | PENDING; not started, require owner authorization |
+| P2.5.3 RC2 Bluetooth Device Manager | VERIFIED ON P4 (live BLE discovery + simulated link UI); checkpoint on `feature/p2-hardware-bringup` |
+| P2.5.4 / P3 (real GATT, Vgate, OBD) | PENDING; not started, require owner authorization |
 
 Historical records below retain their stage-time dispositions. The current
 roadmap and latest acceptance entry supersede earlier pending-status statements.
@@ -394,3 +395,55 @@ monitor was closed without resetting the device, left running Drive Focus offlin
 simulation. Publication is authorized for `feature/p2-hardware-bringup` and checkpoint
 `p2.4-rc1-accepted`; main remains unchanged. P2.5.1/P3 are not started. No outstanding
 acceptance blockers; no GitHub Release is part of publication.
+
+## P2.5.3 RC2 Bluetooth Device Manager verification — 2026-12-16
+
+**P2.5.3 RC2 — VERIFIED ON ESP32-P4 (LIVE BLE DISCOVERY + SIMULATED CONNECTION UI).**
+Drive Focus mounts a `Bluetooth` header button opening the 800x480 Bluetooth Device
+Manager (`main/bluetooth_view.*`, `firmware/brvd_ble/device_manager.*`,
+`firmware/brvd_ble/ble_manager.*`). Live 15-second BLE discovery runs on the
+ESP32-C6 co-processor via ESP-Hosted SDIO (`third_party/esp_hosted`, 4-bit 40 MHz,
+VHCI) and NimBLE, with `scan_start_pending` protecting reset/resync transitions.
+All connection/pairing/timeout/retry actions remain bound to `SimulatedTransport`;
+no real GATT connection, Vgate protocol, or OBD/ECU communication is implemented.
+
+Pre-flash checks (2026-12-16): host `G6_ble_registry` (`G6-R01..G6-R09`,
+`G6-R10.1..G6-R10.8`) **1/1 PASS**; desktop `P253_device_manager` (`BM01-BM10`,
+800x480 RGB565) **1/1 PASS**. Hardware safety settings in `build-p253-rc2/sdkconfig`
+preserve `esp32p4`, revision `301-399`, flash DIO/80 MHz/16 MB, PSRAM HEX/200 MHz,
+no XIP, USB Serial/JTAG, and custom 2 MiB factory partition (`config/partitions.p252.csv`).
+Factory backup `ESP32-P4_Factory_16MB_20261214-113513.bin` was re-verified intact
+(16,777,216 bytes, accepted SHA256).
+
+Flashed firmware (`build-p253-rc2`, `BRVD_DRIVE_FOCUS_FIRMWARE=ON`) on owner-authorized
+`COM6` (ESP32-P4 rev `v3.2`, MAC `80:f1:b2:d8:14:28`), hash-verified by `esptool v5.7.0`:
+
+| Image | Offset | Bytes | SHA256 |
+|---|---|---:|---|
+| Bootloader | `0x2000` | 23,232 | `18B50D896AE560DC80D6F135EC22A0A86ED42567942401EDC23F77215E70085E` |
+| Partition table | `0x8000` | 3,072 | `5E71C3C890E04714DAA03B21A0D23953A2DADF9FDF15EEC02B886F7B6E9F8C81` |
+| Application | `0x10000` | 1,330,128 | `E05E13873EE7F2846F86623F5FECB47707B4A8CFF7964D4BF3601F3884F19688` |
+
+Application headroom: 767,024 bytes (~36.6%) in the 2 MiB `factory` partition; erase
+ranges `0x2000-0x7FFF`, `0x8000-0x8FFF`, `0x10000-0x154FFF`.
+
+Observed physical runtime (`build-p253-rc2/p253-rc2-ble-scan.log`,
+`p253-rc2-physical-scan.log`, `p253-rc2-boot-and-ble-scan.log`, ignored):
+- Clean boot: 400 MHz CPU, 32 MiB HEX PSRAM (`SPI SRAM memory test OK`), ST7701 +
+  GT911 `0x5d`, `esp32c6` SDIO/VHCI transport, `NVS_INIT PASS`, `NIMBLE_INIT PASS`,
+  `NIMBLE_SYNC PASS`, `SCAN_START PASS duration_ms=15000`, `SCAN_COMPLETE reason=0
+  devices=6 reports=9 overflow=0` (`BLE_DISCOVERY PASS`, `BLE_SCAN_IDLE`).
+- Continuous observation through 170 s uptime (`touches=17/17`), steady free heap
+  (`heap_I=332512`, `min_I=325552`, `heap_E=31245976`, `lvgl_free=105144-105544`,
+  `objects=47`), `max_present` ~55.2 ms, `max_latency` ~78.1 ms; no panic, watchdog,
+  or unexpected reset.
+- Owner confirmed on physical screen: Bluetooth Device Manager displays and works
+  with Scan/Rescan, pagination (`Previous`/`Next`), and `Use simulator` mode.
+
+Limitations and unverified items: no Vgate adapter was powered in range during this
+capture (all 6 observed BLE devices were unnamed random-address peers); Vgate
+discovery/UUID profile, real GATT connections, P2.5.3 cold-boot cycle, and vehicle
+OBD/ECU communication remain unverified. Log startup banners in `drive_focus_main.cpp`
+and `ble_manager.cpp` still print `P2.5.3 RC1` (cosmetic only). Existing nonblocking
+hardware notices (Boya generic flash driver, LCD ID `FF FF FF`, 34.29 MHz pixel-clock
+compensation) remain unchanged.

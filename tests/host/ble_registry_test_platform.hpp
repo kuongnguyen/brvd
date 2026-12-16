@@ -38,6 +38,7 @@ inline esp_err_t nimble_port_init() { return ESP_OK; }
 inline void nimble_port_freertos_init(void (*)(void*)) {}
 inline void nimble_port_run() {}
 inline void nimble_port_freertos_deinit() {}
+extern int test_scan_start_result;
 
 struct BleHostConfig {
     void (*reset_cb)(int);

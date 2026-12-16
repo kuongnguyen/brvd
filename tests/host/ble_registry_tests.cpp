@@ -42,6 +42,8 @@ void complete_scan(int reason) {
 }
 }  // namespace
 
+int test_scan_start_result = 0;
+
 void portENTER_CRITICAL(portMUX_TYPE* lock) {
     check(!*lock && !in_critical, "unexpected nested registry lock");
     *lock = in_critical = true;
@@ -78,7 +80,7 @@ int ble_gap_disc(uint8_t, int, const ble_gap_disc_params*,
     discovery_callback = callback;
     discovery_arg = arg;
     ++scan_starts;
-    return 0;
+    return test_scan_start_result;
 }
 
 int main() {
@@ -155,5 +157,81 @@ int main() {
     check(discovery.read(0).radio == Radio::ScanFailed && completed_devices == 1 &&
           completed_reports == 1 && completed_overflows == 0, "G6-R09 scan failure and counter reset");
 
-    std::puts("G6-R01 through G6-R09 passed");
+    // G6-R10.1 normal startup; .2 UI request during reset is ignored.
+    const unsigned before_reset = scan_starts;
+    discovery.scan();
+    check(scan_starts == before_reset && event_queue.pending &&
+          discovery.read(0).radio == Radio::Scanning, "G6-R10.1 queue normal scan");
+    ble_hs_cfg.reset_cb(1);
+    check(discovery.read(0).radio == Radio::Unavailable, "G6-R10.2 reset state");
+    discovery.scan();
+    check(scan_starts == before_reset && discovery.read(0).radio == Radio::Unavailable,
+          "G6-R10.2 reject request during reset");
+
+    // .3 resync consumes the pending start; .4 duplicate does not enqueue.
+    ble_hs_cfg.sync_cb();
+    check(scan_starts == before_reset + 1 && discovery.read(0).radio == Radio::Scanning,
+          "G6-R10.3 one scan at resync");
+    auto* stale = event_queue.pending;
+    event_queue.pending = nullptr;
+    stale->run(stale);
+    check(scan_starts == before_reset + 1, "G6-R10.3 stale request consumed");
+    discovery.scan();
+    check(scan_starts == before_reset + 1 && !event_queue.pending,
+          "G6-R10.4 duplicate ignored");
+
+    // .5 stale request cannot report a duplicate start error.
+    complete_scan(0);
+    discovery.scan();
+    ble_hs_cfg.reset_cb(2);
+    ble_hs_cfg.sync_cb();
+    stale = event_queue.pending;
+    event_queue.pending = nullptr;
+    const unsigned after_sync = scan_starts;
+    test_scan_start_result = -1;
+    stale->run(stale);
+    check(scan_starts == after_sync && discovery.read(0).radio == Radio::Scanning,
+          "G6-R10.5 stale event does not fail radio");
+
+    // .6 genuine failure remains visible; .7 a later request recovers.
+    ble_hs_cfg.reset_cb(3);
+    ble_hs_cfg.sync_cb();
+    complete_scan(0);
+    discovery.scan();
+    auto* genuine = event_queue.pending;
+    event_queue.pending = nullptr;
+    const unsigned before_failure = scan_starts;
+    genuine->run(genuine);
+    check(scan_starts == before_failure + 1 &&
+          discovery.read(0).radio == Radio::ScanFailed,
+          "G6-R10.6 genuine failure visible");
+    test_scan_start_result = 0;
+    discovery.scan();
+    genuine = event_queue.pending;
+    event_queue.pending = nullptr;
+    const unsigned before_recovery = scan_starts;
+    genuine->run(genuine);
+    check(scan_starts == before_recovery + 1 &&
+          discovery.read(0).radio == Radio::Scanning,
+          "G6-R10.7 recovery starts scan");
+
+    // .8 repeated reset/resync cycles remain single-start.
+    for (unsigned cycle = 0; cycle < 4; ++cycle) {
+        ble_hs_cfg.reset_cb(static_cast<int>(cycle + 4));
+        const unsigned before_sync = scan_starts;
+        ble_hs_cfg.sync_cb();
+        check(scan_starts == before_sync + 1 &&
+              discovery.read(0).radio == Radio::Scanning,
+              "G6-R10.8 resync invocation count");
+        if (event_queue.pending) {
+            auto* queued = event_queue.pending;
+            event_queue.pending = nullptr;
+            queued->run(queued);
+        }
+        check(scan_starts == before_sync + 1 &&
+              discovery.read(0).radio == Radio::Scanning,
+              "G6-R10.8 queued event is idempotent");
+        complete_scan(0);
+    }
+    std::puts("G6-R01 through G6-R09 and G6-R10.1 through G6-R10.8 passed");
 }

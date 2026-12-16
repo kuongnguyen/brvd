@@ -1,5 +1,23 @@
 # Changelog
 
+## P2.5.3 RC2 (2026-12-16)
+
+Drive Focus opens the Bluetooth Device Manager from the header. Live discovery
+uses the existing NimBLE host over ESP-Hosted SDIO (ESP32-C6) for 15-second
+scans, with `scan_start_pending` guarding reset/resync scan transitions. Choose
+**Use simulator** and **Scan / Rescan** to exercise normal connection, pairing
+confirmation, timeout, and retry. All connection actions use the simulated
+transport.
+
+Verification on 2026-12-16: host `G6_ble_registry` (`G6-R01..G6-R09`,
+`G6-R10.1..G6-R10.8`) and desktop `P253_device_manager` (`BM01-BM10` on the
+800x480 LVGL view) passed. On ESP32-P4 (`COM6`, `build-p253-rc2`), flash hash
+verification, ESP32-C6 SDIO/VHCI NimBLE sync, and 15-second live BLE discovery
+(`devices=6`, `overflow=0`, `BLE_DISCOVERY PASS`) passed; the owner confirmed
+Scan/Rescan, pagination, and simulator mode on the physical display. Vgate
+discovery/interoperability, real GATT connections, and ECU/OBD communication
+remain unverified and outside this phase.
+
 ## 0.1.0
 
 - P1.6 foundation acceptance covers the ESP32-P4 compile-only profile, native
