@@ -46,6 +46,7 @@ struct PeerProfile {
     bool atz_invalid{false};
     bool ecu_offline{false};
     bool silent_on_atz{false};
+    bool slow_searching_0100{false};
     std::size_t notify_chunk_size{20};
 };
 
@@ -103,6 +104,10 @@ void respond_to_elm(uint16_t conn_handle, const std::string& cmd) {
         return;
     }
     if (cmd == "0100\r") {
+        if (peer.slow_searching_0100) {
+            deliver_notify_chunks(conn_handle, 0x0012, "SEARCHING...\r");
+            return;
+        }
         if (peer.ecu_offline) {
             deliver_notify_chunks(conn_handle, 0x0012, "SEARCHING...\rUNABLE TO CONNECT\r\r>");
             return;
@@ -453,7 +458,7 @@ int main() {
     manager.tick(5100);
     check(manager.state() == Link::Failed, "G7-R05 non-ELM327 ATZ rejected");
     manager.link_detail(detail, sizeof(detail));
-    check(std::string(detail) == "ERR: ELM step 0", "G7-R05 ATZ step error surfaced");
+    check(std::string(detail) == "ERR: ELM step 0 (?)", "G7-R05 ATZ step error and reply surfaced");
 
     // G7-R06 & G7-R07: WRITE_NO_RSP-only adapter + MTU exchange failure fallback to 23 bytes.
     peer = PeerProfile{};
@@ -488,12 +493,30 @@ int main() {
     drain_events();
     check(manager.state() == Link::TimedOut, "G7-R09 ELM ATZ step timeout");
     manager.link_detail(detail, sizeof(detail));
-    check(std::string(detail) == "ERR: Timeout ELM step 0", "G7-R09 ELM timeout step surfaced");
+    check(std::string(detail) == "ERR: Timeout ELM step 0 (0B)", "G7-R09 ELM timeout step and rx bytes surfaced");
+
+    // G7-R09b: 0100 after ATSP0 allows up to 10000 ms for SEARCHING... and reports rx byte count on timeout.
+    peer = PeerProfile{};
+    peer.slow_searching_0100 = true;
+    manager.connect(15000);
+    drain_events();
+    emit_connect_ok(8);
+    manager.tick(15100);
+    manager.tick(19500);
+    check(manager.state() == Link::Connecting, "G7-R09b 0100 still searching past old 3500ms limit");
+    manager.tick(25099);
+    check(manager.state() == Link::Connecting, "G7-R09b 0100 waiting at 9999ms");
+    manager.tick(25100);
+    drain_events();
+    check(manager.state() == Link::TimedOut, "G7-R09b 0100 times out at 10000ms");
+    manager.link_detail(detail, sizeof(detail));
+    check(std::string(detail) == "ERR: Timeout ELM step 7 (13B)",
+          "G7-R09b 0100 timeout reports 13B SEARCHING... rx count");
 
     // G7-R10: Cancel during Connecting calls ble_gap_conn_cancel; Simulator isolation stays intact.
     peer = PeerProfile{};
     const unsigned cancels_before = conn_cancels;
-    manager.connect(20000);
+    manager.connect(30000);
     drain_events();
     manager.disconnect();
     drain_events();
@@ -503,13 +526,13 @@ int main() {
     // Switch to Use simulator mode and verify SimulatedTransport works independently.
     manager.switch_source();
     check(manager.simulated() && manager.active_link_simulated(), "G7-R10 switched to simulator");
-    manager.scan(21000);
-    manager.tick(21600);
+    manager.scan(31000);
+    manager.tick(31600);
     const auto sim_page = manager.page(0);
     check(sim_page.count == 4, "G7-R10 simulator fixtures");
     manager.select(sim_page.rows[0]);
-    manager.connect(22000);
-    manager.tick(22650);
+    manager.connect(32000);
+    manager.tick(32650);
     check(manager.state() == Link::Connected, "G7-R10 simulator connects");
     manager.link_detail(detail, sizeof(detail));
     check(detail[0] == '\0', "G7-R10 simulator keeps empty link_detail");

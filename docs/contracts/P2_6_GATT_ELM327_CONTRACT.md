@@ -75,7 +75,8 @@ sent during `ElmInit`:
 5. `ATH1\r` (timeout `1000 ms`) — must contain `OK` (keep CAN headers for multi-ECU and multi-vehicle support)
 6. `ATSP0\r` (timeout `1000 ms`) — must contain `OK` (auto protocol detection)
 7. `ATST32\r` (timeout `1000 ms`) — must contain `OK` (`200 ms` CAN wait)
-8. `0100\r` (timeout `3500 ms`) — read-only ECU capability probe:
+8. `0100\r` (timeout `10000 ms`, allowing full `ATSP0` auto-protocol search across
+   legacy and CAN protocols on real ELM327 v2.3 adapters) — read-only ECU capability probe:
    - Valid CAN-headed `4100` frame(s) -> record primary ECM header (`18DAF110`
      preferred for 29-bit CAN, `7E8` preferred for 11-bit CAN, else first valid
      ECU) and `01-20` bitmap, then proceed to step 9.

@@ -34,6 +34,8 @@ public:
     std::string_view current_command() const noexcept;
     std::uint32_t current_timeout_ms() const noexcept;
     unsigned step_index() const noexcept { return step_; }
+    std::size_t buffered_bytes() const noexcept { return size_; }
+    void copy_last_line(char* out, std::size_t out_size) const noexcept;
     ElmInitState state() const noexcept { return state_; }
     const ElmInitInfo& info() const noexcept { return info_; }
 

@@ -67,6 +67,7 @@ static bool connect_pending = false;
 static bool disconnect_pending = false;
 static unsigned elm_step_seq = 0;
 static std::uint32_t elm_step_timeout_ms = 2500;
+static unsigned elm_step_rx_bytes = 0;
 static char gatt_detail[96]{};
 
 // NimBLE-host-task-only GATT session state.
@@ -192,6 +193,7 @@ static void send_next_elm_command(uint16_t conn_handle) {
     portENTER_CRITICAL(&registry_lock);
     ++elm_step_seq;
     elm_step_timeout_ms = timeout_ms;
+    elm_step_rx_bytes = 0;
     portEXIT_CRITICAL(&registry_lock);
 
     int rc = 0;
@@ -628,6 +630,11 @@ static int gap_event(struct ble_gap_event* event, void*)
             break;
         }
         const auto next = elm_init.feed(std::string_view(chunk, copy_len));
+        const unsigned buffered = static_cast<unsigned>(elm_init.buffered_bytes());
+        portENTER_CRITICAL(&registry_lock);
+        elm_step_rx_bytes = buffered;
+        portEXIT_CRITICAL(&registry_lock);
+
         if (next == ElmInitState::NextCommand) {
             send_next_elm_command(gatt_conn_handle);
         } else if (next == ElmInitState::Ready || next == ElmInitState::AdapterReadyNoEcu) {
@@ -664,10 +671,16 @@ static int gap_event(struct ble_gap_event* event, void*)
             gatt_link = Link::Connected;
             portEXIT_CRITICAL(&registry_lock);
         } else if (next == ElmInitState::Failed) {
+            char last_line[28]{};
+            elm_init.copy_last_line(last_line, sizeof(last_line));
             char detail[96];
-            std::snprintf(detail, sizeof(detail), "ERR: ELM step %u", elm_init.step_index());
+            if (last_line[0]) {
+                std::snprintf(detail, sizeof(detail), "ERR: ELM step %u (%s)", elm_init.step_index(), last_line);
+            } else {
+                std::snprintf(detail, sizeof(detail), "ERR: ELM step %u", elm_init.step_index());
+            }
             set_gatt_detail(detail);
-            ESP_LOGE(TAG, "ELM_INIT FAIL step=%u", elm_init.step_index());
+            ESP_LOGE(TAG, "ELM_INIT FAIL step=%u last=%s", elm_init.step_index(), last_line[0] ? last_line : "(empty)");
             fail_gatt(gatt_conn_handle);
         }
         break;
@@ -860,6 +873,7 @@ public:
         disconnect_pending = false;
         elm_step_seq = 0;
         elm_step_timeout_ms = 2500;
+        elm_step_rx_bytes = 0;
         if (!connect_pending) {
             connect_pending = true;
             enqueue = true;
@@ -875,11 +889,13 @@ public:
         Link link = Link::Disconnected;
         unsigned seq = 0;
         std::uint32_t step_timeout = 2500;
+        unsigned rx_bytes = 0;
         portENTER_CRITICAL(&registry_lock);
         phase = gatt_phase;
         link = gatt_link;
         seq = elm_step_seq;
         step_timeout = elm_step_timeout_ms;
+        rx_bytes = elm_step_rx_bytes;
         portEXIT_CRITICAL(&registry_lock);
 
         if (phase == GattPhase::ElmInit) {
@@ -888,7 +904,7 @@ public:
                 observed_step_at_ = now;
             } else if (seq > 0 && now - observed_step_at_ >= step_timeout) {
                 char detail[96];
-                std::snprintf(detail, sizeof(detail), "ERR: Timeout ELM step %u", seq - 1);
+                std::snprintf(detail, sizeof(detail), "ERR: Timeout ELM step %u (%uB)", seq - 1, rx_bytes);
                 set_gatt_detail(detail);
                 request_disconnect(Link::TimedOut);
                 return Link::TimedOut;

@@ -22,7 +22,7 @@ constexpr StepSpec kSteps[] = {
     {"ATH1\r",   1000},
     {"ATSP0\r",  1000},
     {"ATST32\r", 1000},
-    {"0100\r",   3500},
+    {"0100\r",   10000},
     {"ATDPN\r",  1000},
 };
 constexpr unsigned kStepCount = sizeof(kSteps) / sizeof(kSteps[0]);
@@ -117,6 +117,12 @@ std::string_view ElmInit::current_command() const noexcept {
 std::uint32_t ElmInit::current_timeout_ms() const noexcept {
     if (step_ >= kStepCount) return 1000;
     return kSteps[step_].timeout_ms;
+}
+
+void ElmInit::copy_last_line(char* out, std::size_t out_size) const noexcept {
+    if (!out || out_size == 0) return;
+    const auto line = last_nonempty_line(std::string_view(buffer_.data(), size_));
+    copy_sanitized(out, out_size, line);
 }
 
 void ElmInit::mark_sent() noexcept {

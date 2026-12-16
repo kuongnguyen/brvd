@@ -84,7 +84,7 @@ void Manager::tick(std::uint32_t now) {
         return;
     }
     if (link != Link::Connecting && link != Link::Pairing) return;
-    const std::uint32_t timeout_ms = active_link_simulated() ? 8000u : 15000u;
+    const std::uint32_t timeout_ms = active_link_simulated() ? 8000u : 20000u;
     if (now - started >= timeout_ms) {
         active_transport().disconnect();
         link = Link::TimedOut;
