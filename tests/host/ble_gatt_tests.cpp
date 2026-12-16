@@ -358,6 +358,8 @@ int main() {
     Manager manager(brvd_ble_discovery(), brvd_ble_gatt_transport(), sim);
     check(!manager.active_link_simulated(), "live mode uses GattTransport");
 
+    char detail[96]{};
+
     // G7-R01: Full Honda BR-V IOS-Vlink happy path (BLE_ADDR_RANDOM, 20B chunks, 3-ECU 0100, ATDPN=A7).
     peer = PeerProfile{};
     tx_log.clear();
@@ -365,6 +367,8 @@ int main() {
     manager.select(vgate_device());
     manager.connect(1000);
     check(manager.state() == Link::Connecting, "G7-R01 connecting state");
+    manager.link_detail(detail, sizeof(detail));
+    check(std::strcmp(detail, "Connecting BLE...") == 0, "G7-R01 initial connecting detail");
     drain_events();
     const uint8_t expected_mac[6] = {0x06, 0x56, 0x8D, 0x2F, 0xE0, 0xD2};
     check(last_connect_addr.type == 1 && std::memcmp(last_connect_addr.val, expected_mac, 6) == 0,
@@ -382,12 +386,17 @@ int main() {
           last_elm_pass_log.find("pids00=0xb63ca813") != std::string::npos &&
           last_elm_pass_log.find("mtu=185") != std::string::npos,
           "G7-R01 Honda BR-V ECM header, protocol, bitmap, and MTU recorded");
+    manager.link_detail(detail, sizeof(detail));
+    check(std::string(detail) == "ELM327 v2.3 | 18DAF110 | A7 | MTU 185 tx08",
+          "G7-R01 concise on-screen summary matches Honda BR-V capture");
     check(write_with_rsp_count == 9 && write_no_rsp_count == 0, "G7-R01 used write-with-response");
 
     // G7-R08: Spontaneous peer disconnect (Vgate auto-sleep) while Connected updates Manager cleanly.
     emit_disconnect(1, 0x08);
     manager.tick(1300);
     check(manager.state() == Link::Disconnected, "G7-R08 spontaneous disconnect visible to UI");
+    manager.link_detail(detail, sizeof(detail));
+    check(std::string(detail) == "Peer disconnected (8)", "G7-R08 disconnect reason surfaced");
 
     // G7-R02: Ignition-OFF / bench mode (0100 -> UNABLE TO CONNECT) completes adapter-ready without ATDPN.
     peer = PeerProfile{};
@@ -402,9 +411,14 @@ int main() {
           tx_log.size() == 8 && tx_log.back() == "0100\r" &&
           last_elm_pass_log.find("ecu=OFFLINE") != std::string::npos,
           "G7-R02 adapter ready with ECU offline");
+    manager.link_detail(detail, sizeof(detail));
+    check(std::string(detail) == "ELM327 v2.3 | ECU OFFLINE | MTU 185 tx08",
+          "G7-R02 ECU OFFLINE summary surfaced");
     manager.disconnect();
     drain_events();
     check(manager.state() == Link::Disconnected, "G7-R02 clean user disconnect");
+    manager.link_detail(detail, sizeof(detail));
+    check(detail[0] == '\0', "G7-R02 user disconnect clears detail");
 
     // G7-R03: Missing 0x18F0 service fails and terminates cleanly.
     peer = PeerProfile{};
@@ -416,6 +430,8 @@ int main() {
     manager.tick(3100);
     check(manager.state() == Link::Failed && terminates == terms_before + 1,
           "G7-R03 missing 0x18F0 fails cleanly");
+    manager.link_detail(detail, sizeof(detail));
+    check(std::string(detail) == "ERR: 0x18F0 missing (MTU 185)", "G7-R03 missing 0x18F0 detail surfaced");
 
     // G7-R04: Missing 0x2902 CCCD fails cleanly.
     peer = PeerProfile{};
@@ -425,6 +441,8 @@ int main() {
     emit_connect_ok(4);
     manager.tick(4100);
     check(manager.state() == Link::Failed, "G7-R04 missing CCCD fails cleanly");
+    manager.link_detail(detail, sizeof(detail));
+    check(std::string(detail) == "ERR: CCCD 0x2902 missing", "G7-R04 missing CCCD detail surfaced");
 
     // G7-R05: Invalid ATZ banner fails cleanly.
     peer = PeerProfile{};
@@ -434,6 +452,8 @@ int main() {
     emit_connect_ok(5);
     manager.tick(5100);
     check(manager.state() == Link::Failed, "G7-R05 non-ELM327 ATZ rejected");
+    manager.link_detail(detail, sizeof(detail));
+    check(std::string(detail) == "ERR: ELM step 0", "G7-R05 ATZ step error surfaced");
 
     // G7-R06 & G7-R07: WRITE_NO_RSP-only adapter + MTU exchange failure fallback to 23 bytes.
     peer = PeerProfile{};
@@ -448,6 +468,9 @@ int main() {
     check(manager.state() == Link::Connected && write_no_rsp_count == 9 &&
           last_elm_pass_log.find("mtu=23") != std::string::npos,
           "G7-R06/R07 write-no-rsp and MTU=23 fallback");
+    manager.link_detail(detail, sizeof(detail));
+    check(std::string(detail) == "ELM327 v2.3 | 18DAF110 | A7 | MTU 23 tx04",
+          "G7-R06/R07 MTU 23 and tx04 surfaced");
     manager.disconnect();
     drain_events();
 
@@ -464,6 +487,8 @@ int main() {
     manager.tick(12600);
     drain_events();
     check(manager.state() == Link::TimedOut, "G7-R09 ELM ATZ step timeout");
+    manager.link_detail(detail, sizeof(detail));
+    check(std::string(detail) == "ERR: Timeout ELM step 0", "G7-R09 ELM timeout step surfaced");
 
     // G7-R10: Cancel during Connecting calls ble_gap_conn_cancel; Simulator isolation stays intact.
     peer = PeerProfile{};
@@ -486,6 +511,8 @@ int main() {
     manager.connect(22000);
     manager.tick(22650);
     check(manager.state() == Link::Connected, "G7-R10 simulator connects");
+    manager.link_detail(detail, sizeof(detail));
+    check(detail[0] == '\0', "G7-R10 simulator keeps empty link_detail");
     manager.disconnect();
 
     std::puts("G7-R01 through G7-R10 BLE GATT client & ELM327 ATH1 tests passed");

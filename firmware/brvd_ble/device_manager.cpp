@@ -60,6 +60,14 @@ void Manager::disconnect() {
 void Manager::pair() {
     if (link == Link::Pairing) active_transport().pair();
 }
+void Manager::link_detail(char* out, std::size_t size) const {
+    if (!out || size == 0) return;
+    if (demo) {
+        out[0] = '\0';
+        return;
+    }
+    active_transport().copy_detail(out, size);
+}
 void Manager::tick(std::uint32_t now) {
     if (demo_scanning && now - scan_start >= 600) {
         demo_scanned = true;

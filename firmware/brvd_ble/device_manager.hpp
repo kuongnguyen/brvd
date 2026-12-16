@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
 
 namespace brvd::bluetooth {
@@ -33,6 +34,9 @@ struct ConnectionTransport {
     virtual void pair() = 0;
     virtual void disconnect() = 0;
     virtual bool simulated() const { return false; }
+    virtual void copy_detail(char* out, std::size_t size) const {
+        if (out && size) out[0] = '\0';
+    }
 protected:
     ~ConnectionTransport() = default;
 };
@@ -68,6 +72,7 @@ public:
     bool busy() const;
     bool simulated() const { return demo; }
     bool active_link_simulated() const { return demo || active_transport().simulated(); }
+    void link_detail(char* out, std::size_t size) const;
     Link state() const { return link; }
     const Device& peer() const { return selected; }
 private:

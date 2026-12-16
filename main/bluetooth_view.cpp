@@ -63,7 +63,8 @@ void BluetoothView::mount(lv_obj_t* drive) {
         rows[i] = button(screen, 16, 130 + 52 * i, 768, 46, "");
     previous = button(screen, 16, 343, 134, 46, "Previous");
     next = button(screen, 160, 343, 134, 46, "Next");
-    connection = label(screen, 20, 411);
+    connection = label(screen, 20, 402);
+    lv_obj_set_width(connection, 544);
     action = button(screen, 574, 402, 210, 58, "Connect");
 }
 void BluetoothView::clicked(lv_event_t* event) {
@@ -98,7 +99,7 @@ void BluetoothView::update(std::uint32_t now) {
 void BluetoothView::render() {
     shown = manager.page(first);
     if (first && first >= shown.count) { first = 0; shown = manager.page(0); }
-    char text[160];
+    char text[224];
     std::snprintf(text, sizeof(text), "%s  |  %s  |  %u devices",
                   manager.simulated() ? "Simulated discovery" : "Live BLE discovery",
                   radio_text(shown.radio), shown.count);
@@ -121,10 +122,20 @@ void BluetoothView::render() {
     enable(previous, first > 0);
     enable(next, first + page_size < shown.count);
     auto link = manager.state();
-    std::snprintf(text, sizeof(text), "%s: %s\n%s",
-                  manager.active_link_simulated() ? "Simulated link" : "BLE GATT link",
-                  link_text(link),
-                  manager.peer().address[0] ? manager.peer().address : "Select a device");
+    char detail[96]{};
+    manager.link_detail(detail, sizeof(detail));
+    if (detail[0]) {
+        std::snprintf(text, sizeof(text), "%s: %s\n%s\n%s",
+                      manager.active_link_simulated() ? "Simulated link" : "BLE GATT link",
+                      link_text(link),
+                      manager.peer().address[0] ? manager.peer().address : "Select a device",
+                      detail);
+    } else {
+        std::snprintf(text, sizeof(text), "%s: %s\n%s",
+                      manager.active_link_simulated() ? "Simulated link" : "BLE GATT link",
+                      link_text(link),
+                      manager.peer().address[0] ? manager.peer().address : "Select a device");
+    }
     caption(connection, text);
     const char* command = "Connect";
     switch (link) {
