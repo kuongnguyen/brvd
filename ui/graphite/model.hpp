@@ -78,4 +78,8 @@ extern const char* const kJourneyRowUnits[kJourneyRows];
 Journeys present_journeys(const JourneyHistory* history, const Model& live, std::uint32_t selected_id, int& offset) noexcept;
 // Exposed for tests.
 void format_duration(double seconds, std::array<char, 24>& out) noexcept;
+// Manual Health snapshot log (CSV line for /logs/health.csv; VIN is never included). Returns length written or 0.
+constexpr std::size_t kHealthLogLineMax = 256;
+extern const char kHealthLogHeader[];
+std::size_t format_health_log(const Model& model, std::uint32_t uptime_s, char* out, std::size_t capacity) noexcept;
 }

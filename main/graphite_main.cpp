@@ -75,6 +75,9 @@ struct Firmware {
     bool offline_timing{};
     std::array<brvd::TripRecord, 8> pending{};  // records the storage refused (USB PC mode); retried every 5 s
     std::size_t pending_count{};
+    // Manual Health snapshot log status auto-clear timer.
+    bool health_status_shown{};
+    std::uint32_t health_status_at{};
 };
 
 std::uint32_t ticks() { return static_cast<std::uint32_t>(esp_timer_get_time() / 1000); }
@@ -489,6 +492,25 @@ extern "C" void app_main() {
         auto* firmware = static_cast<Firmware*>(context);
         firmware->bluetooth.open(firmware->view->theme());
     }, state);
+    state->view->on_health_save([](void* context) {
+        auto* firmware = static_cast<Firmware*>(context);
+        const auto now = ticks();
+        firmware->last_activity_ms = now;
+        char line[brvd::gfx::kHealthLogLineMax];
+        const auto len = brvd::gfx::format_health_log(firmware->model, now / 1000, line, sizeof line);
+        const bool ok = len > 0 && brvd::log::health_log_append(
+            brvd::gfx::kHealthLogHeader, line, static_cast<unsigned>(len));
+        if (ok) {
+            firmware->view->set_health_save_status("SAVED", brvd::gfx::Tone::Accent);
+            ESP_LOGI(kTag, "Health log saved to /logs/health.csv");
+        } else {
+            const char* err = brvd::log::state() == brvd::log::StorageState::UsbMounted ? "USB BUSY" : "NO STORAGE";
+            firmware->view->set_health_save_status(err, brvd::gfx::Tone::Warn);
+            ESP_LOGW(kTag, "Health log save failed (%s)", err);
+        }
+        firmware->health_status_shown = true;
+        firmware->health_status_at = now;
+    }, state);
     auto* input = lv_indev_create();
     ESP_ERROR_CHECK(input ? ESP_OK : ESP_ERR_NO_MEM);
     lv_indev_set_type(input, LV_INDEV_TYPE_POINTER);
@@ -563,6 +585,10 @@ extern "C" void app_main() {
         if (state->sleep_dirty && now - state->sleep_changed_at >= kAlertFlushMs) {
             state->sleep_dirty = false;
             save_sleep_minutes(state->sleep_minutes);
+        }
+        if (state->health_status_shown && now - state->health_status_at >= 3000) {
+            state->health_status_shown = false;
+            state->view->set_health_save_status("");
         }
         journey_tick(*state, now);
         if (now - state->last_heartbeat >= 5000) {

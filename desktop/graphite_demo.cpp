@@ -67,6 +67,17 @@ int main(int argc, char** argv) try {
     else lv_sdl_mouse_create();
     demo.fill_history();
     demo.view.set_history(&demo.history);
+    demo.view.on_health_save([](void* ctx) {
+        auto* d = static_cast<Demo*>(ctx);
+        const auto scene = desktop::make_scene(d->kind, d->live);
+        const auto m = gfx::present(scene.snapshot, scene.trip);
+        char line[gfx::kHealthLogLineMax];
+        const auto n = gfx::format_health_log(m, 1234, line, sizeof line);
+        if (n > 0) {
+            std::cout << "HEALTH_LOG_SAVED " << line << std::flush;
+            d->view.set_health_save_status("SAVED", gfx::Tone::Accent);
+        }
+    }, &demo);
     demo.view.set_page(gfx::Page::Journeys);
     demo.refresh();
     if (shots) {
@@ -88,6 +99,9 @@ int main(int argc, char** argv) try {
             const std::string t = theme == gfx::Theme::Dark ? "dark" : "light";
             demo.view.set_health_tab(gfx::View::HealthTab::Codes);
             demo.set_state(desktop::SceneKind::Codes, true, false);        demo.shot(("health-codes-" + t).c_str());
+            lv_obj_send_event(demo.view.health_save_button(), LV_EVENT_CLICKED, nullptr);
+            demo.shot(("health-saved-" + t).c_str());
+            demo.view.set_health_save_status("");
             demo.host.render(); lv_obj_send_event(demo.view.health_button(4), LV_EVENT_CLICKED, nullptr);
             demo.shot(("health-codes-page2-" + t).c_str());
             demo.set_state(desktop::SceneKind::Normal, false, false);      demo.shot(("health-nocodes-" + t).c_str());

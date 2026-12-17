@@ -35,4 +35,8 @@ int journeys_load(void (*callback)(void* context, const char* line), void* conte
 // Replaces the whole file (compaction): written to a temporary file first.
 bool journeys_rewrite(const char* data, unsigned length);
 
+// Manual Health snapshot log (/logs/health.csv): writes header once on a new file, appends one CSV line, flushes and closes.
+// Fails safely (returns false) when storage is unavailable or claimed by a PC over USB Mass Storage. VIN is never written.
+bool health_log_append(const char* header, const char* data, unsigned length);
+
 } // namespace brvd::log

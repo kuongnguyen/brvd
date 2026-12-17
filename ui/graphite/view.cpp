@@ -355,7 +355,10 @@ void View::journey_event(lv_event_t* event) {
 void View::build_health(lv_obj_t* p) {
     constexpr int pg = 3;
     build_group_ = -1;
-    text(p, pg, "Vehicle Health", &brvd_bold_22, &st_txt_, 16, 10, 240, 26);
+    text(p, pg, "Vehicle Health", &brvd_bold_22, &st_txt_, 16, 10, 186, 26);
+    health_save_status_ = text(p, pg, "", &brvd_bold_14, &st_accent_, 206, 16, 114, 18, LV_TEXT_ALIGN_RIGHT);
+    health_save_button_ = button(p, 328, 0, 116, 48, "SAVE LOG", &brvd_bold_16, pg);
+    lv_obj_add_event_cb(health_save_button_, health_save_event, LV_EVENT_CLICKED, this);
     static const char* const kTabs[] = {"CODES", "READY", "ENGINE"};
     for (std::size_t i = 0; i < 3; ++i) {
         health_buttons_[i] = button(p, 456 + static_cast<int>(i) * 112, 0, 104, 48, kTabs[i], &brvd_bold_16, pg);
@@ -496,6 +499,16 @@ void View::health_action(int action) {
 void View::health_event(lv_event_t* event) {
     auto* context = static_cast<NavContext*>(lv_event_get_user_data(event));
     context->view->health_action(context->index);
+}
+void View::health_save_event(lv_event_t* event) {
+    auto* view = static_cast<View*>(lv_event_get_user_data(event));
+    if (view->health_save_cb_) view->health_save_cb_(view->health_save_ctx_);
+}
+void View::set_health_save_status(const char* value, Tone tone_val) {
+    health_save_tone_ = tone_val;
+    if (!health_save_status_) return;
+    set_text(health_save_status_, value ? value : "");
+    tone(health_save_status_, health_save_tone_, true);
 }
 
 void View::build_settings(lv_obj_t* p) {
@@ -736,6 +749,8 @@ void View::apply_palette() {
         }
     }
     if (bluetooth_button_) lv_obj_set_style_text_color(lv_obj_get_child(bluetooth_button_, 0), color(c.accent), 0);
+    if (health_save_button_) lv_obj_set_style_text_color(lv_obj_get_child(health_save_button_, 0), color(c.accent), 0);
+    if (health_save_status_) tone(health_save_status_, health_save_tone_, true);
     for (auto* b : brightness_buttons_)
         if (b) lv_obj_set_style_text_color(lv_obj_get_child(b, 0), color(c.accent), 0);
     for (auto* b : sleep_buttons_)

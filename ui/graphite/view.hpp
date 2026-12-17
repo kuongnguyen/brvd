@@ -63,6 +63,9 @@ public:
     void set_health_tab(HealthTab tab);
     HealthTab health_tab() const noexcept { return health_tab_; }
     lv_obj_t* health_button(int action) const noexcept { return health_buttons_[static_cast<std::size_t>(action)]; }   // 0..2 tabs, 3 older, 4 newer
+    lv_obj_t* health_save_button() const noexcept { return health_save_button_; }
+    void on_health_save(void (*callback)(void*), void* context) noexcept { health_save_cb_ = callback; health_save_ctx_ = context; }
+    void set_health_save_status(const char* text, Tone tone = Tone::Accent);
     void refresh_health();
     // Journeys page. The history is owned by the host and must outlive the view; nullptr = no saved trips.
     // Selection is by trip id (0 = live trip). Call refresh_journeys() after the host changed the history.
@@ -112,6 +115,7 @@ private:
     static void sleep_event(lv_event_t* event);
     static void journey_event(lv_event_t* event);
     static void health_event(lv_event_t* event);
+    static void health_save_event(lv_event_t* event);
     void journey_action(int action);
     void health_action(int action);
 
@@ -180,6 +184,10 @@ private:
     std::array<lv_obj_t*, kDtcPerPage> dtc_code_{}, dtc_category_{};
     std::array<lv_obj_t*, 2> dtc_dividers_{};
     lv_obj_t *dtc_status_{nullptr}, *dtc_message_{nullptr}, *dtc_reason_{nullptr}, *dtc_range_{nullptr}, *ready_summary_{nullptr};
+    lv_obj_t *health_save_button_{nullptr}, *health_save_status_{nullptr};
+    Tone health_save_tone_{Tone::Accent};
+    void (*health_save_cb_)(void*){nullptr};
+    void* health_save_ctx_{nullptr};
     HealthTab health_tab_{HealthTab::Codes};
     int dtc_page_{0};
     int build_group_{-1};

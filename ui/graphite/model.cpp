@@ -313,4 +313,40 @@ Journeys present_journeys(const JourneyHistory* history, const Model& live, std:
     fill(j.rows[4], buf);
     return j;
 }
+
+const char kHealthLogHeader[] =
+    "ver,uptime_s,source,mil,dtc_count,dtc_status,dtc_codes,readiness,warmups,dist_clear_km,dist_mil_km,fuel_system,stft_pct,ltft_pct\n";
+
+std::size_t format_health_log(const Model& m, std::uint32_t uptime_s, char* out, std::size_t capacity) noexcept {
+    if (!out || capacity == 0) return 0;
+    char codes[112]{};
+    if (m.dtc_list_ok && m.dtc_listed > 0) {
+        std::size_t pos = 0;
+        for (std::uint8_t i = 0; i < m.dtc_listed && i < kMaxDtc; ++i) {
+            const int w = std::snprintf(codes + pos, sizeof codes - pos, "%s%s", i ? " " : "", m.dtc_codes[i].data());
+            if (w <= 0 || pos + static_cast<std::size_t>(w) >= sizeof codes) break;
+            pos += static_cast<std::size_t>(w);
+        }
+    } else {
+        std::snprintf(codes, sizeof codes, "%s", m.dtc_list_ok ? "NONE" : "--");
+    }
+    // Strip commas from any formatted numbers/status strings so the CSV column count stays fixed.
+    auto clean = [](const char* src, char* dst, std::size_t cap) {
+        std::size_t o = 0;
+        for (std::size_t i = 0; src && src[i] && o + 1 < cap; ++i)
+            if (src[i] != ',' && src[i] != '\r' && src[i] != '\n') dst[o++] = src[i];
+        dst[o] = '\0';
+    };
+    char dtc_st[32], dist_clr[24], dist_mil[24];
+    clean(m.dtc_state.text.data(), dtc_st, sizeof dtc_st);
+    clean(m.dist_since_clear.text.data(), dist_clr, sizeof dist_clr);
+    clean(m.dist_mil.text.data(), dist_mil, sizeof dist_mil);
+    const int n = std::snprintf(
+        out, capacity, "H1,%lu,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n",
+        static_cast<unsigned long>(uptime_s), m.source_badge ? m.source_badge : "--",
+        m.mil.text.data(), m.dtc.text.data(), dtc_st, codes, m.ready_summary.text.data(),
+        m.warmups.text.data(), dist_clr, dist_mil, m.fuel_system.text.data(),
+        m.stft.text.data(), m.ltft.text.data());
+    return n > 0 && static_cast<std::size_t>(n) < capacity ? static_cast<std::size_t>(n) : 0;
+}
 }

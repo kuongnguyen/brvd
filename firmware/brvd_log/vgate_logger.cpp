@@ -404,6 +404,7 @@ StorageState state() { return g_state.load(); }
 namespace {
 constexpr char kJourneysPath[] = "/logs/journeys.csv";
 constexpr char kJourneysTemp[] = "/logs/journeys.new";
+constexpr char kHealthLogPath[] = "/logs/health.csv";
 struct FileLock {
     bool held{false};
     FileLock() { held = g_file_mutex && g_state.load() == StorageState::Recording &&
@@ -460,6 +461,24 @@ bool journeys_rewrite(const char* data, unsigned length) {
     if (!wrote || !closed) { unlink(kJourneysTemp); return false; }
     unlink(kJourneysPath);
     return std::rename(kJourneysTemp, kJourneysPath) == 0;
+}
+
+bool health_log_append(const char* header, const char* data, unsigned length) {
+    if (!data || length == 0) return false;
+    FileLock lock;
+    if (!lock.ok()) return false;
+    struct stat st{};
+    const bool need_header = header && *header && (stat(kHealthLogPath, &st) != 0 || st.st_size == 0);
+    FILE* file = std::fopen(kHealthLogPath, "a");
+    if (!file) return false;
+    bool ok = true;
+    if (need_header) {
+        const std::size_t hlen = std::strlen(header);
+        ok = std::fwrite(header, 1, hlen, file) == hlen;
+    }
+    if (ok) ok = std::fwrite(data, 1, length, file) == length;
+    const bool closed = std::fclose(file) == 0;
+    return ok && closed;
 }
 
 const char* state_label() {

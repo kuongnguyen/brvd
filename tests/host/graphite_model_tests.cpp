@@ -1,6 +1,7 @@
 // UX5 presentation-model host tests (no LVGL). Fixtures are synthetic; the VIN is a SAMPLE.
 #include "graphite_scene.hpp"
 #include "alert.hpp"
+#include <algorithm>
 #include <cstring>
 #include <iostream>
 #include <string>
@@ -230,6 +231,19 @@ int main(int argc, char** argv) {
         old.snapshot.dtc.validity = Validity::Stale;
         const auto s = gfx::present(old.snapshot, old.trip);
         CHECK(!s.dtc_list_ok && text(s.dtc_state) == "STALE" && s.dtc_listed == 0);
+        // Manual Health log CSV formatting: fixed 14 columns, never includes VIN, handles codes & disconnected.
+        char line[gfx::kHealthLogLineMax];
+        const auto n1 = gfx::format_health_log(c, 420, line, sizeof line);
+        CHECK(n1 > 0 && line[n1 - 1] == '\n');
+        const std::string csv1(line, n1);
+        CHECK(csv1.rfind("H1,420,LIVE OBD,ON,8,8 STORED,P0133 ", 0) == 0);
+        CHECK(csv1.find("ZSAMPLE") == std::string::npos);                        // VIN never written
+        CHECK(std::count(csv1.begin(), csv1.end(), ',') == 13);                  // 14 CSV columns
+        const auto n2 = gfx::format_health_log(n, 10, line, sizeof line);
+        CHECK(n2 > 0 && std::string(line, n2).find(",NO STORED CODES,NONE,") != std::string::npos);
+        const auto n3 = gfx::format_health_log(d, 0, line, sizeof line);
+        CHECK(n3 > 0 && std::string(line, n3).find(",--,--,--,--,") != std::string::npos);
+        CHECK(gfx::format_health_log(c, 1, line, 10) == 0);                      // too small buffer rejected
     } else return 2;
     return 0;
 }

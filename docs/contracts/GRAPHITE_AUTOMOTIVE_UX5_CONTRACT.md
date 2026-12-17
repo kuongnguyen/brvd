@@ -196,7 +196,9 @@ no fuel level, range or price. Implemented in `brvd/derived.hpp`.
   `CODES` shows MIL + code count + paginated stored DTC list (6/page, `<` `>`, category label) with explicit states
   (`NO STORED CODES`, `NOT READ`, `NO DATA`, `STALE`, `DISCONNECTED`); `READY` shows the full 11-monitor table with
   `X/Y DONE` summary; `ENGINE` shows 6 metric cards (`Warm-ups`, `Distance since clear`, `Distance MIL on`, `Fuel system`,
-  `STFT B1`, `LTFT B1`).
+  `STFT B1`, `LTFT B1`). A header `SAVE LOG` button (48 px target, visible on all 3 Health tabs) manually appends one
+  14-column CSV snapshot (`H1,...`, VIN never included) to `/logs/health.csv` on the internal 4 MB FATFS partition
+  (`brvd_log`), showing `SAVED` / `USB BUSY` / `NO STORAGE` feedback for 3 s.
   Evidence (2026-12-17, Windows MSYS2 g++ -std=c++17): host `ctest` 51/51 PASS (incl. `ux5_allowlist`, `ux5_dtc`,
   `ux5_model_health`, `G7_ble_gatt`); Windows desktop emulator `UX5_{render,states,badges,navigation,alerts,determinism,
   lifecycle}` PASS and `brvd_graphite_shots --shots` renders all Health + Journeys states Dark/Light with `bounds_ok`.
