@@ -2,6 +2,7 @@
 #include "ble_registry_test_platform.hpp"
 #include "live_poller.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -148,6 +149,17 @@ void respond_to_elm(uint16_t conn_handle, const std::string& cmd) {
     }
     if (cmd == "0142\r") {
         deliver_notify_chunks(conn_handle, 0x0012, "18DAF1EF044142378E\r18DAF1100441423831\r18DAF11E0441423769\r\r>");
+        return;
+    }
+    // UX5 extended poller vectors (bitmaps from the BR-V scan; VIN is a synthetic SAMPLE).
+    if (cmd == "0120\r") { deliver_notify_chunks(conn_handle, 0x0012, "18DAF110064120901DA001\r\r>"); return; }
+    if (cmd == "0140\r") { deliver_notify_chunks(conn_handle, 0x0012, "18DAF11006414072C08C01\r\r>"); return; }
+    if (cmd == "0160\r") { deliver_notify_chunks(conn_handle, 0x0012, "18DAF11006416007100001\r\r>"); return; }
+    if (cmd == "0180\r") { deliver_notify_chunks(conn_handle, 0x0012, "18DAF11006418000000002\r\r>"); return; }
+    if (cmd == "0104\r") { deliver_notify_chunks(conn_handle, 0x0012, "18DAF1100341043E\r\r>"); return; }
+    if (cmd == "0902\r") {
+        deliver_notify_chunks(conn_handle, 0x0012,
+            "18DAF11010144902015A5341\r18DAF110214D504C45303030\r18DAF1102230303030303031\r\r>");
         return;
     }
     deliver_notify_chunks(conn_handle, 0x0012, "?\r\r>");
@@ -626,9 +638,54 @@ int main() {
           std::abs(snap.signals[4].value - 14.385) < 1e-9,
           "G7-R11 live ECU Voltage 14.385 V from ECM 18DAF110");
 
+    // G7-R16: UX5 extended poller. After the first core cycle it reads support bitmaps (only while the
+    // previous bitmap advertises another range), the VIN once, then Fast/Slow PIDs between core cycles.
+    {
+        const std::size_t base = tx_log.size();
+        std::vector<brvd::Millis> core_stamps;
+        for (int i = 0; i < 120; ++i) {
+            const std::size_t before = tx_log.size();
+            poller.step(true, elm_info);
+            drain_events();
+            if (tx_log.size() > before && tx_log.back() == "010D\r") core_stamps.push_back(clock.now());
+            clock.advance(30);
+            poller.step(true, elm_info);
+            clock.advance(25);
+        }
+        const std::vector<std::string> expected_discovery = {"0120\r", "0140\r", "0160\r", "0180\r", "0902\r"};
+        check(tx_log.size() > base + 5 &&
+              std::vector<std::string>(tx_log.begin() + base, tx_log.begin() + base + 5) == expected_discovery,
+              "G7-R16 discovery 0120..0180 then VIN follow the first core cycle");
+        check(std::count(tx_log.begin() + base, tx_log.end(), "0902\r") == 1, "G7-R16 VIN read exactly once");
+        check(std::count(tx_log.begin() + base, tx_log.end(), "0100\r") == 0, "G7-R16 no 0100 re-probe while online");
+        bool all_allowed = true;
+        for (std::size_t i = base; i < tx_log.size(); ++i) {
+            const std::string& cmd = tx_log[i];
+            all_allowed = all_allowed && cmd.size() == 5 && cmd.back() == '\r' &&
+                          brvd::parse_request(std::string_view(cmd.data(), 4)).has_value();
+        }
+        check(all_allowed, "G7-R16 every poller request is inside the read-only allowlist");
+        check(std::count(tx_log.begin() + base, tx_log.end(), "0104\r") >= 1, "G7-R16 extended PID 0104 polled");
+        check(std::count(tx_log.begin() + base, tx_log.end(), "0105\r") == 0, "G7-R16 unsupported 0105 never requested");
+        check(core_stamps.size() >= 5, "G7-R16 core cycle keeps running");
+        brvd::Millis worst_gap = 0;
+        for (std::size_t i = 1; i < core_stamps.size(); ++i) worst_gap = std::max(worst_gap, core_stamps[i] - core_stamps[i - 1]);
+        check(worst_gap > 0 && worst_gap < 2000, "G7-R16 core PIDs refreshed inside the 2000 ms freshness window");
+        const auto ext = poller.snapshot();
+        check(poller.ecu_online() && poller.discovery_done() && poller.extended_pid_count() > 0,
+              "G7-R16 ECU stays online; discovery complete; extended list built");
+        check(poller.support_bitmap(0) == 0xB63CA813u && ext.support[1] == 0x901DA001u && ext.support[2] == 0x72C08C01u &&
+              ext.support[3] == 0x07100001u && poller.support_bitmap(4) == 0x00000002u, "G7-R16 support bitmaps recorded");
+        check(ext.vin.validity == brvd::Validity::Valid && std::string(ext.vin.text.data()) == "ZSAMPLE0000000001",
+              "G7-R16 VIN (synthetic sample) read once through ISO-TP");
+        const auto& load = ext.channels[static_cast<std::size_t>(brvd::Ch::EngineLoad)];
+        check(load.validity == brvd::Validity::Valid && std::abs(load.value - 62.0 * 100.0 / 255.0) < 1e-6,
+              "G7-R16 extended engine load decoded (0x3E)");
+    }
+
     // G7-R12: Ignition-OFF NO DATA backoff (2000ms), ECU recovery, and BLE disconnect to Unavailable (--).
     peer.ecu_offline = true;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 40 && poller.ecu_online(); ++i) {
         poller.step(true, elm_info);
         drain_events();
         clock.advance(30);

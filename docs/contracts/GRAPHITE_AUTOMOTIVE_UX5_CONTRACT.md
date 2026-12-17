@@ -71,9 +71,8 @@ no fuel level, range or price. Implemented in `brvd/derived.hpp`.
 
 ## 6. Not done / UNVERIFIED
 
-- LivePoller still polls only the core 5 PIDs; discovery (`0120–0180`), `0902`, and extended-slot scheduling are **not
-  wired**. `ATST32` ≈ 200 ms/transaction with 3 ECUs ⇒ extra slots risk core staleness; response-count / `ATSH` tricks
-  are unverified. Needs a separate decision + on-vehicle test.
+- LivePoller extended (see §8) but **never run against a real adapter/vehicle**; its time budget is provisional.
+  `ATST32` ≈ 200 ms/transaction with 3 ECUs is the worst case; actual transaction time is unmeasured.
 - Moving-vehicle behaviour, Mode 03 DTC list, ATRV in transport, per-tier freshness, fuel accuracy: not observed.
 - Firmware integration (replacing `main/drive_focus_main.cpp`, Bluetooth manager reachable from Settings, GT911 touch,
   flash/RAM placement of the ~175 KB photo + fonts), ESP-IDF build, Windows desktop CMake build and any hardware test are
@@ -104,3 +103,18 @@ no fuel level, range or price. Implemented in `brvd/derived.hpp`.
   **Linux scratch build** (LVGL v9.4.0 pinned commit, SDL 2.30.0 dummy driver, `desktop/lv_conf.h`); captures reviewed by
   eye (Dark + Light, 5 pages). The repo's Windows `desktop/CMakeLists.txt` targets `brvd_graphite_tests`/`UX5_*` were
   added but **not built**. Old Drive Focus targets and tests are unchanged.
+
+## 8. LivePoller extension (`firmware/brvd_ble/live_poller.*`)
+
+- Core cycle unchanged (`010D 010C 0111 0167|0105 0142`, same order). After the first core cycle: discovery `0120→0180`
+  (next range only while bit 0 of the previous bitmap is set; two failures stop discovery), then `0902` VIN once
+  (max 3 attempts), then supported non-Core catalog PIDs, alternating Fast / Slow lists (built from the bitmaps; PIDs
+  answered NO DATA are dropped). All requests are catalog/allowlist PIDs; no new command classes, no `ATRV` (not wired).
+- Budget: extra requests run only while `(now − core_start) + tx_estimate ≤ kCorePeriodMs (1000 ms)`; `tx_estimate` is a
+  decaying maximum of measured transaction time (initial 250 ms). Starvation guard: one extra request after 3 cycles
+  with none. Extra-request failures never change ECU-online state; only core/probe errors do (3 NO DATA ⇒ offline).
+- Effect (assumption, unmeasured): speed/RPM refresh up to ~1 s instead of back-to-back (~0.5 s); with slow
+  transactions (>~200 ms) extended channels refresh rarely and show STALE (never a fake value).
+- Tests: `G7-R16` in `ble_gatt_tests.cpp` (fake adapter, synthetic SAMPLE VIN): order, VIN once, allowlist for every
+  request, core gap < 2000 ms in simulated time, ECU stays online, bitmaps/VIN/engine load decoded; `G7-R12` now loops
+  until core PIDs detect the outage. Simulated time only — not a timing measurement.
