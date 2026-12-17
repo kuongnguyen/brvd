@@ -63,6 +63,11 @@ void BluetoothView::mount(lv_obj_t* drive) {
         rows[i] = button(screen, 16, 130 + 52 * i, 768, 46, "");
     previous = button(screen, 16, 343, 134, 46, "Previous");
     next = button(screen, 160, 343, 134, 46, "Next");
+    saved_hint = label(screen, 308, 356);
+    lv_obj_set_width(saved_hint, 256);
+    lv_obj_add_flag(saved_hint, LV_OBJ_FLAG_HIDDEN);
+    forget = button(screen, 574, 343, 210, 46, "Forget saved");
+    lv_obj_add_flag(forget, LV_OBJ_FLAG_HIDDEN);
     connection = label(screen, 20, 402);
     lv_obj_set_width(connection, 544);
     action = button(screen, 574, 402, 210, 58, "Connect");
@@ -80,6 +85,7 @@ void BluetoothView::handle(lv_obj_t* target) {
     else if (target == scan) { manager.scan(now); first = 0; }
     else if (target == previous && first >= page_size) first -= page_size;
     else if (target == next && first + page_size < shown.count) first += page_size;
+    else if (target == forget) manager.forget_saved();
     else if (target == action) {
         if (manager.state() == Link::Pairing) manager.pair();
         else if (manager.busy()) manager.disconnect();
@@ -121,6 +127,14 @@ void BluetoothView::render() {
     }
     enable(previous, first > 0);
     enable(next, first + page_size < shown.count);
+    const bool show_saved = !manager.simulated() && manager.has_saved_peer();
+    lv_obj_set_flag(saved_hint, LV_OBJ_FLAG_HIDDEN, !show_saved);
+    lv_obj_set_flag(forget, LV_OBJ_FLAG_HIDDEN, !show_saved);
+    if (show_saved) {
+        const auto& saved = manager.saved();
+        std::snprintf(text, sizeof(text), "Saved: %s", saved.name[0] ? saved.name : saved.address);
+        caption(saved_hint, text);
+    }
     auto link = manager.state();
     char detail[96]{};
     manager.link_detail(detail, sizeof(detail));
@@ -146,6 +160,6 @@ void BluetoothView::render() {
     default: break;
     }
     caption(lv_obj_get_child(action, 0), command);
-    enable(action, manager.peer().address[0] && shown.radio == Radio::Ready);
+    enable(action, manager.peer().address[0] && (shown.radio == Radio::Ready || manager.busy()));
 }
 }

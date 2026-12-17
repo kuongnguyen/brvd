@@ -9,6 +9,7 @@
 #include <limits>
 #include "nimble/nimble_npl.h"
 #include "esp_log.h"
+#include "nvs.h"
 #include "nvs_flash.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
@@ -1132,8 +1133,98 @@ public:
     }
 };
 
+struct StoredPeer {
+    uint32_t magic;
+    uint8_t version;
+    uint8_t address_type;
+    uint16_t reserved;
+    char address[18];
+    char name[32];
+};
+
+constexpr uint32_t kStoredPeerMagic = 0x42525644u; // "BRVD"
+constexpr uint8_t kStoredPeerVersion = 1;
+constexpr char kPeerNvsNamespace[] = "brvd_ble";
+constexpr char kPeerNvsKey[] = "peer";
+
+class NvsPeerStore final : public PeerStore {
+public:
+    bool load(Device& out) const override {
+        nvs_handle_t handle = 0;
+        if (nvs_open(kPeerNvsNamespace, NVS_READONLY, &handle) != ESP_OK) {
+            return false;
+        }
+        StoredPeer stored{};
+        std::size_t len = sizeof(stored);
+        const esp_err_t err = nvs_get_blob(handle, kPeerNvsKey, &stored, &len);
+        nvs_close(handle);
+        if (err != ESP_OK || len != sizeof(stored)) return false;
+        if (stored.magic != kStoredPeerMagic || stored.version != kStoredPeerVersion || stored.address_type > 1) {
+            return false;
+        }
+        stored.address[sizeof(stored.address) - 1] = '\0';
+        stored.name[sizeof(stored.name) - 1] = '\0';
+        uint8_t mac[6]{};
+        if (!parse_mac(stored.address, mac)) return false;
+
+        out = Device{};
+        std::memcpy(out.address, stored.address, sizeof(out.address));
+        std::memcpy(out.name, stored.name, sizeof(out.name));
+        out.address_type = stored.address_type;
+        ESP_LOGI(TAG, "NVS_PEER LOAD name=%s addr=%s type=%u",
+                 out.name[0] ? out.name : "(unknown)", out.address, out.address_type);
+        return true;
+    }
+
+    bool save(const Device& peer) override {
+        uint8_t mac[6]{};
+        if (!parse_mac(peer.address, mac) || peer.address_type > 1) return false;
+        StoredPeer stored{};
+        stored.magic = kStoredPeerMagic;
+        stored.version = kStoredPeerVersion;
+        stored.address_type = static_cast<uint8_t>(peer.address_type);
+        std::memcpy(stored.address, peer.address, sizeof(stored.address));
+        stored.address[sizeof(stored.address) - 1] = '\0';
+        std::memcpy(stored.name, peer.name, sizeof(stored.name));
+        stored.name[sizeof(stored.name) - 1] = '\0';
+
+        nvs_handle_t handle = 0;
+        esp_err_t err = nvs_open(kPeerNvsNamespace, NVS_READWRITE, &handle);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "NVS_PEER OPEN FAIL: %s", esp_err_to_name(err));
+            return false;
+        }
+        err = nvs_set_blob(handle, kPeerNvsKey, &stored, sizeof(stored));
+        if (err == ESP_OK) err = nvs_commit(handle);
+        nvs_close(handle);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "NVS_PEER SAVE FAIL: %s", esp_err_to_name(err));
+            return false;
+        }
+        ESP_LOGI(TAG, "NVS_PEER SAVE name=%s addr=%s type=%u",
+                 stored.name[0] ? stored.name : "(unknown)", stored.address, stored.address_type);
+        return true;
+    }
+
+    void clear() override {
+        nvs_handle_t handle = 0;
+        if (nvs_open(kPeerNvsNamespace, NVS_READWRITE, &handle) != ESP_OK) {
+            return;
+        }
+        const esp_err_t err = nvs_erase_key(handle, kPeerNvsKey);
+        if (err == ESP_OK) (void)nvs_commit(handle);
+        nvs_close(handle);
+        if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND) {
+            ESP_LOGI(TAG, "NVS_PEER CLEAR");
+        } else {
+            ESP_LOGW(TAG, "NVS_PEER CLEAR FAIL: %s", esp_err_to_name(err));
+        }
+    }
+};
+
 GattTransport gatt_transport{};
 BleObdTransport ble_obd_transport{};
+NvsPeerStore nvs_peer_store{};
 } // namespace
 
 static void request_scan() {
@@ -1161,6 +1252,23 @@ ElmInitInfo brvd_ble_elm_info() {
     portEXIT_CRITICAL(&registry_lock);
     return copy;
 }
+
+bool brvd_ble_init_nvs() {
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        err = nvs_flash_erase();
+        if (err == ESP_OK) {
+            err = nvs_flash_init();
+        }
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "NVS_INIT FAIL: %s", esp_err_to_name(err));
+        return false;
+    }
+    return true;
+}
+
+PeerStore& brvd_ble_peer_store() { return nvs_peer_store; }
 
 static void on_sync() {
     ESP_LOGI(TAG, "NIMBLE_SYNC PASS");
@@ -1203,21 +1311,17 @@ static void host_task(void*)
 
 static void initialize_ble()
 {
-    ESP_LOGI(TAG, "BRVD P2.6B INTEGRATED BLE GATT & LIVE OBD");
+    ESP_LOGI(TAG, "BRVD P2.7A INTEGRATED BLE GATT, NVS AUTO-RECONNECT & LIVE OBD");
     ESP_LOGI(TAG, "READ-ONLY ELM327 ATH1 INIT + ALLOWLISTED MODE 01 LIVE POLLING");
 
-    esp_err_t err = nvs_flash_init();
-
-    if (err != ESP_OK) {
+    if (!brvd_ble_init_nvs()) {
         set_radio(Radio::Unavailable);
-        ESP_LOGE(TAG, "NVS_INIT FAIL: %s",
-                 esp_err_to_name(err));
         return;
     }
 
     ESP_LOGI(TAG, "NVS_INIT PASS");
 
-    err = nimble_port_init();
+    const esp_err_t err = nimble_port_init();
 
     if (err != ESP_OK) {
         set_radio(Radio::Unavailable);

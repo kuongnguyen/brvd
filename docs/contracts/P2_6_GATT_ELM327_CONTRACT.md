@@ -131,3 +131,27 @@ sent during `ElmInit`:
   and in `Use simulator` mode), and updates existing badges in place to
   `LIVE OBD` / `BLE ON` / `OBD LIVE` / `LIVE CONNECTED` (or `LIVE DISCONNECTED`
   with `--` readings) once a live BLE session connects.
+
+## P2.7A Saved Adapter (NVS) & Auto-Reconnect Contract
+
+- `PeerStore` (`firmware/brvd_ble/device_manager.hpp`) decouples saved-peer
+  persistence from `Manager` so desktop/simulator tests (`PeerStore* == nullptr`)
+  remain completely stateless and unaffected.
+- `NvsPeerStore` (`firmware/brvd_ble/ble_manager.cpp`) persists a versioned
+  `StoredPeer` blob (`magic = 0x42525644`, `version = 1`, validated MAC +
+  `address_type <= 1` + device name) under NVS namespace `"brvd_ble"`, key
+  `"peer"` upon successful live GATT + ELM327 connection. Corrupted or partial
+  blobs are rejected cleanly.
+- Direct boot auto-connect & backoff:
+  - When a saved peer is loaded from NVS at boot, `drive_focus_main.cpp` starts
+    Drive Focus directly in Live Standby (`LIVE OBD`, `LIVE DISCONNECTED`, `--`)
+    so simulated numbers are never shown on vehicle startup.
+  - Once NimBLE reaches `Radio::Scanning` or `Radio::Ready`, `Manager` starts
+    direct connection to the saved peer (canceling the initial 15 s scan inside
+    `start_connect()`).
+  - Spontaneous disconnects (e.g., ignition OFF / Vgate auto-sleep) or failed
+    auto-connect attempts schedule retries with backoff (`5000 ms` first retry,
+    then `10000 ms` steady retry).
+  - Explicit user actions (`Disconnect`, `Cancel`, `Scan / Rescan`, `Select`,
+    `Use simulator`, or `Forget saved`) pause auto-reconnect so firmware never
+    fights manual user control. `Forget saved` clears NVS immediately.

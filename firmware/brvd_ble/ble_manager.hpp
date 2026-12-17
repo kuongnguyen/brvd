@@ -11,4 +11,8 @@ brvd::IObdTransport& brvd_ble_obd_transport();
 
 brvd::bluetooth::ElmInitInfo brvd_ble_elm_info();
 
+bool brvd_ble_init_nvs();
+
+brvd::bluetooth::PeerStore& brvd_ble_peer_store();
+
 bool brvd_ble_start();

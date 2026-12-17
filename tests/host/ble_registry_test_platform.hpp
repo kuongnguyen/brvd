@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+#include <cstring>
 #include <stdint.h>
 
 using portMUX_TYPE = bool;
@@ -9,9 +11,57 @@ void portEXIT_CRITICAL(portMUX_TYPE* lock);
 
 using esp_err_t = int;
 constexpr esp_err_t ESP_OK = 0;
+constexpr esp_err_t ESP_ERR_NVS_NO_FREE_PAGES = 0x110D;
+constexpr esp_err_t ESP_ERR_NVS_NEW_VERSION_FOUND = 0x1110;
+constexpr esp_err_t ESP_ERR_NVS_NOT_FOUND = 0x1102;
+constexpr esp_err_t ESP_ERR_NVS_INVALID_LENGTH = 0x1104;
 constexpr int pdPASS = 1;
 inline const char* esp_err_to_name(esp_err_t) { return "test error"; }
 inline esp_err_t nvs_flash_init() { return ESP_OK; }
+inline esp_err_t nvs_flash_erase() { return ESP_OK; }
+
+using nvs_handle_t = uint32_t;
+enum nvs_open_mode_t { NVS_READONLY = 0, NVS_READWRITE = 1 };
+
+inline unsigned char test_nvs_blob[128]{};
+inline std::size_t test_nvs_len = 0;
+inline bool test_nvs_present = false;
+inline void test_nvs_reset() {
+    std::memset(test_nvs_blob, 0, sizeof(test_nvs_blob));
+    test_nvs_len = 0;
+    test_nvs_present = false;
+}
+inline esp_err_t nvs_open(const char*, nvs_open_mode_t, nvs_handle_t* out_handle) {
+    if (out_handle) *out_handle = 1;
+    return ESP_OK;
+}
+inline esp_err_t nvs_get_blob(nvs_handle_t, const char*, void* out_value, std::size_t* length) {
+    if (!test_nvs_present) return ESP_ERR_NVS_NOT_FOUND;
+    if (!length) return ESP_ERR_NVS_INVALID_LENGTH;
+    if (!out_value) {
+        *length = test_nvs_len;
+        return ESP_OK;
+    }
+    if (*length < test_nvs_len) return ESP_ERR_NVS_INVALID_LENGTH;
+    std::memcpy(out_value, test_nvs_blob, test_nvs_len);
+    *length = test_nvs_len;
+    return ESP_OK;
+}
+inline esp_err_t nvs_set_blob(nvs_handle_t, const char*, const void* value, std::size_t length) {
+    if (!value || length > sizeof(test_nvs_blob)) return ESP_ERR_NVS_INVALID_LENGTH;
+    std::memcpy(test_nvs_blob, value, length);
+    test_nvs_len = length;
+    test_nvs_present = true;
+    return ESP_OK;
+}
+inline esp_err_t nvs_erase_key(nvs_handle_t, const char*) {
+    if (!test_nvs_present) return ESP_ERR_NVS_NOT_FOUND;
+    test_nvs_reset();
+    return ESP_OK;
+}
+inline esp_err_t nvs_commit(nvs_handle_t) { return ESP_OK; }
+inline void nvs_close(nvs_handle_t) {}
+
 inline int xTaskCreate(void (*task)(void*), const char*, unsigned, void* arg, int, void*) {
     task(arg);
     return pdPASS;

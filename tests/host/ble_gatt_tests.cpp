@@ -665,5 +665,94 @@ int main() {
               "G7-R12 all signals Unavailable on BLE disconnect");
     }
 
-    std::puts("G7-R01 through G7-R12 BLE GATT, ELM327 ATH1 & P2.6B LivePoller tests passed");
+    // G7-R13: P2.7A NVS save on live connect + cold-boot direct auto-connect (cancels boot scan).
+    test_nvs_reset();
+    check(brvd_ble_init_nvs(), "G7-R13 NVS init");
+    {
+        Manager saved_mgr(brvd_ble_discovery(), brvd_ble_gatt_transport(), sim, &brvd_ble_peer_store());
+        check(!saved_mgr.has_saved_peer(), "G7-R13 starts with empty NVS");
+        peer = PeerProfile{};
+        saved_mgr.select(vgate_device());
+        saved_mgr.connect(45000);
+        drain_events();
+        emit_connect_ok(10);
+        saved_mgr.tick(45100);
+        check(saved_mgr.state() == Link::Connected && saved_mgr.has_saved_peer(),
+              "G7-R13 saved IOS-Vlink to NVS on live connect");
+        check(std::strcmp(saved_mgr.saved().address, "D2:E0:2F:8D:56:06") == 0 &&
+              saved_mgr.saved().address_type == 1 &&
+              std::strcmp(saved_mgr.saved().name, "IOS-Vlink") == 0,
+              "G7-R13 persisted exact MAC, type, and name");
+        saved_mgr.disconnect();
+        drain_events();
+    }
+
+    // Simulate cold boot: NimBLE sync starts scan, fresh Manager loads NVS and auto-connects immediately.
+    ble_hs_cfg.sync_cb();
+    {
+        const unsigned cancels_before_boot = scan_cancels;
+        Manager boot_mgr(brvd_ble_discovery(), brvd_ble_gatt_transport(), sim, &brvd_ble_peer_store());
+        check(boot_mgr.has_saved_peer() && boot_mgr.auto_reconnect_active(),
+              "G7-R13 fresh boot loads saved peer and enables auto-reconnect");
+        check(std::strcmp(boot_mgr.peer().name, "IOS-Vlink") == 0,
+              "G7-R13 saved peer pre-selected on boot");
+        boot_mgr.tick(50000);
+        check(boot_mgr.state() == Link::Connecting, "G7-R13 auto-connect starts immediately without waiting 15s scan");
+        drain_events();
+        check(scan_cancels == cancels_before_boot + 1, "G7-R13 direct connect cancelled active boot scan");
+        emit_connect_ok(11);
+        boot_mgr.tick(50100);
+        check(boot_mgr.state() == Link::Connected, "G7-R13 cold-boot auto-connect reached Connected");
+
+        // G7-R14: Spontaneous disconnect triggers 5s first backoff, then 10s steady backoff, then auto-recovers.
+        emit_disconnect(11, 0x08);
+        boot_mgr.tick(51000);
+        check(boot_mgr.state() == Link::Disconnected && boot_mgr.auto_reconnect_active(),
+              "G7-R14 spontaneous disconnect keeps auto-reconnect active");
+        boot_mgr.tick(55999);
+        check(boot_mgr.state() == Link::Disconnected, "G7-R14 waits full 5000ms before first retry");
+        boot_mgr.tick(56000);
+        check(boot_mgr.state() == Link::Connecting, "G7-R14 first retry starts at +5000ms");
+        drain_events();
+        {
+            ble_gap_event fail_ev{};
+            fail_ev.type = BLE_GAP_EVENT_CONNECT;
+            fail_ev.connect.status = 13;
+            fail_ev.connect.conn_handle = BLE_HS_CONN_HANDLE_NONE;
+            gap_cb(&fail_ev, gap_arg);
+        }
+        boot_mgr.tick(56200);
+        check(boot_mgr.state() == Link::Failed, "G7-R14 failed retry recorded");
+        boot_mgr.tick(66199);
+        check(boot_mgr.state() == Link::Failed, "G7-R14 waits full 10000ms before steady retry");
+        boot_mgr.tick(66200);
+        check(boot_mgr.state() == Link::Connecting, "G7-R14 steady retry starts at +10000ms");
+        drain_events();
+        emit_connect_ok(12);
+        boot_mgr.tick(66300);
+        check(boot_mgr.state() == Link::Connected, "G7-R14 auto-reconnect recovered cleanly");
+
+        // G7-R15: Manual disconnect pauses auto-reconnect; forget_saved clears NVS; corrupt NVS rejected.
+        boot_mgr.disconnect();
+        drain_events();
+        check(!boot_mgr.auto_reconnect_active(), "G7-R15 manual disconnect pauses auto-reconnect");
+        boot_mgr.tick(90000);
+        check(boot_mgr.state() == Link::Disconnected, "G7-R15 stays disconnected after manual disconnect");
+        boot_mgr.forget_saved();
+        check(!boot_mgr.has_saved_peer(), "G7-R15 forget_saved clears active saved peer");
+    }
+    {
+        Manager after_forget(brvd_ble_discovery(), brvd_ble_gatt_transport(), sim, &brvd_ble_peer_store());
+        check(!after_forget.has_saved_peer(), "G7-R15 NVS remains empty after forget_saved");
+    }
+    {
+        test_nvs_blob[0] = 0xFF;
+        test_nvs_len = 16;
+        test_nvs_present = true;
+        Manager corrupt_mgr(brvd_ble_discovery(), brvd_ble_gatt_transport(), sim, &brvd_ble_peer_store());
+        check(!corrupt_mgr.has_saved_peer(), "G7-R15 corrupted NVS blob safely rejected");
+        test_nvs_reset();
+    }
+
+    std::puts("G7-R01 through G7-R15 BLE GATT, ELM327 ATH1, LivePoller & P2.7A NVS auto-reconnect tests passed");
 }

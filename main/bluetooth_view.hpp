@@ -5,17 +5,19 @@
 namespace brvd::bluetooth {
 class BluetoothView {
 public:
-    BluetoothView(Discovery discovery, ConnectionTransport& connection)
-        : manager(discovery, connection) {}
-    BluetoothView(Discovery discovery, ConnectionTransport& live_connection, ConnectionTransport& simulated_connection)
-        : manager(discovery, live_connection, simulated_connection) {}
+    BluetoothView(Discovery discovery, ConnectionTransport& connection, PeerStore* store = nullptr)
+        : manager(discovery, connection, store) {}
+    BluetoothView(Discovery discovery, ConnectionTransport& live_connection,
+                  ConnectionTransport& simulated_connection, PeerStore* store = nullptr)
+        : manager(discovery, live_connection, simulated_connection, store) {}
     void mount(lv_obj_t* drive);
     void update(std::uint32_t now);
     bool simulated_mode() const { return manager.simulated(); }
+    bool has_saved_peer() const { return manager.has_saved_peer(); }
 private:
     Manager manager;
     lv_obj_t *home{}, *screen{}, *entry{}, *back{}, *source{}, *scan{}, *previous{}, *next{};
-    lv_obj_t *rows[page_size]{}, *status{}, *connection{}, *action{};
+    lv_obj_t *rows[page_size]{}, *status{}, *connection{}, *action{}, *forget{}, *saved_hint{};
     Page shown{};
     unsigned first{};
     std::uint32_t last{};

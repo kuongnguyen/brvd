@@ -8,7 +8,7 @@ set(ROOT "${CMAKE_CURRENT_LIST_DIR}/../..")
 
 # Compile the production BLE manager against the host test doubles for ESP-IDF.
 set(BLE_TEST_INCLUDES "${CMAKE_CURRENT_BINARY_DIR}/ble_test_includes")
-foreach(header freertos/FreeRTOS.h freertos/task.h esp_log.h nvs_flash.h
+foreach(header freertos/FreeRTOS.h freertos/task.h esp_log.h nvs.h nvs_flash.h
                nimble/nimble_npl.h nimble/nimble_port.h nimble/nimble_port_freertos.h
                host/ble_hs.h host/ble_gap.h host/ble_gatt.h host/ble_uuid.h
                host/ble_hs_id.h os/os_mbuf.h)

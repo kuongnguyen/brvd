@@ -30,7 +30,8 @@ struct Firmware {
     brvd::display::Board board;
     brvd::EspClock clock;
     brvd::bluetooth::SimulatedTransport simulated_link;
-    brvd::bluetooth::BluetoothView bluetooth{brvd_ble_discovery(), brvd_ble_gatt_transport(), simulated_link};
+    brvd::bluetooth::BluetoothView bluetooth{
+        brvd_ble_discovery(), brvd_ble_gatt_transport(), simulated_link, &brvd_ble_peer_store()};
     brvd::bluetooth::LivePoller poller{clock, brvd_ble_obd_transport()};
     brvd::ui::Frames frames;
     brvd::ScenarioResult result;
@@ -174,9 +175,10 @@ void heartbeat(Firmware& state) {
 }
 
 extern "C" void app_main() {
-    ESP_LOGI(kTag, "BRVD P2.6B DRIVE_FOCUS_LIVE_OBD firmware=%s IDF=%s",
+    ESP_LOGI(kTag, "BRVD P2.7A DRIVE_FOCUS_AUTO_RECONNECT firmware=%s IDF=%s",
              esp_app_get_description()->version, esp_app_get_description()->idf_ver);
-    ESP_LOGI(kTag, "800x480 RGB565; SIMULATED BOOT / LIVE BLE GATT ELM327 ATH1 + PID 0167");
+    ESP_LOGI(kTag, "800x480 RGB565; NVS SAVED PEER AUTO-RECONNECT + LIVE OBD PID 0167");
+    (void)brvd_ble_init_nvs();
     auto* state = new (std::nothrow) Firmware;
     ESP_ERROR_CHECK(state ? ESP_OK : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(state->board.initialize());
@@ -197,7 +199,13 @@ extern "C" void app_main() {
     state->view = new (std::nothrow) brvd::ui::View(state->drive_screen);
     ESP_ERROR_CHECK(state->view ? ESP_OK : ESP_ERR_NO_MEM);
     select_scenario(*state, 0);
-    update_view(*state);
+    if (state->bluetooth.has_saved_peer()) {
+        state->live_mode = true;
+        render_snapshot(*state, state->poller.snapshot(), true);
+        ESP_LOGI(kTag, "Saved BLE peer loaded from NVS; booting Drive Focus in LIVE standby");
+    } else {
+        update_view(*state);
+    }
     ESP_ERROR_CHECK(state->view->bounds_ok() ? ESP_OK : ESP_ERR_INVALID_SIZE);
     state->bluetooth.mount(state->drive_screen);
     auto* input = lv_indev_create();
@@ -207,8 +215,8 @@ extern "C" void app_main() {
     lv_indev_set_user_data(input, state);
     lv_indev_set_read_cb(input, read_touch);
     state->last_step = state->last_live_render = state->last_live_log = state->last_heartbeat = ticks();
-    ESP_LOGI(kTag, "DRIVE_FOCUS_READY LVGL=9.4.0 GT911=0x%02x; switches to LIVE OBD upon BLE GATT connect",
-             state->board.touch_address());
+    ESP_LOGI(kTag, "DRIVE_FOCUS_READY LVGL=9.4.0 GT911=0x%02x; mode=%s",
+             state->board.touch_address(), state->live_mode ? "LIVE_STANDBY" : "SIMULATED");
     if (!brvd_ble_start()) {
         ESP_LOGE(kTag, "BLE task creation failed; Drive Focus remains active");
     }
