@@ -33,7 +33,8 @@ constexpr std::uint32_t kInternal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
 constexpr std::uint32_t kExternal = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
 
 struct Firmware {
-    brvd::display::Board board;
+    explicit Firmware(brvd::display::Board& b) : board(b) {}
+    brvd::display::Board& board;               // must live in internal RAM (CONFIG_LCD_DSI_ISR_CACHE_SAFE)
     brvd::EspClock clock;
     brvd::bluetooth::SimulatedTransport simulated_link;
     brvd::bluetooth::GraphiteBluetoothView bluetooth{
@@ -424,8 +425,11 @@ extern "C" void app_main() {
     ESP_LOGI(kTag, "800x480 RGB565; Graphite UI + NVS saved-peer auto-reconnect + LIVE OBD extended poller");
     (void)brvd_ble_init_nvs();
     (void)brvd::log::init();
-    auto* state = new (std::nothrow) Firmware;
-    ESP_ERROR_CHECK(state ? ESP_OK : ESP_ERR_NO_MEM);
+    auto* board = new (std::nothrow) brvd::display::Board;   // internal RAM for DSI ISR callback context
+    ESP_ERROR_CHECK(board ? ESP_OK : ESP_ERR_NO_MEM);
+    void* fw_mem = heap_caps_calloc(1, sizeof(Firmware), kExternal);
+    ESP_ERROR_CHECK(fw_mem ? ESP_OK : ESP_ERR_NO_MEM);
+    auto* state = new (fw_mem) Firmware(*board);
     ESP_ERROR_CHECK(state->board.initialize());
     state->pixels = heap_caps_aligned_calloc(64, 1, brvd::display::kFrameBytes, kExternal);
     ESP_ERROR_CHECK(state->pixels ? ESP_OK : ESP_ERR_NO_MEM);
@@ -441,8 +445,9 @@ extern "C" void app_main() {
     lv_display_set_user_data(state->display, state);
     lv_display_set_flush_cb(state->display, flush);
     state->main_screen = lv_screen_active();
-    state->view = new (std::nothrow) brvd::gfx::View(state->main_screen);
-    ESP_ERROR_CHECK(state->view ? ESP_OK : ESP_ERR_NO_MEM);
+    void* view_mem = heap_caps_calloc(1, sizeof(brvd::gfx::View), kExternal);
+    ESP_ERROR_CHECK(view_mem ? ESP_OK : ESP_ERR_NO_MEM);
+    state->view = new (view_mem) brvd::gfx::View(state->main_screen);
     state->view->set_storage_text(brvd::log::state_label());
     {
         void* memory = heap_caps_calloc(1, sizeof(brvd::JourneyHistory), kExternal);
