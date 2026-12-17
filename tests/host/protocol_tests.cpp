@@ -43,7 +43,7 @@ int main(int argc, char** argv) {
             transport.cancel();
         }
         CHECK(parse_request("\r 01\t0c \n")->pid == 0x0c);
-        for (auto input : {"", "04", "0101", "0120", "0140", "0902", "ATZ", "0 10D", "010 D", "01\n0D", "010D010C", "010D;04", "010G", "010D>", "  010D           "}) {
+        for (auto input : {"", "04", "ATZ", "0 10D", "010 D", "01\n0D", "010D010C", "010D;04", "010G", "010D>", "  010D           "}) {
             std::uint64_t id = 999;
             CHECK(!parse_request(input)); CHECK(transport.submit(input, id) == Status::InvalidRequest && id == 999);
         }
@@ -116,7 +116,8 @@ int main(int argc, char** argv) {
             {0x67,{0x03,0x7d,0x6e,0},3,85}, {0x67,{0x01,0x28,0x00,0},3,0},
             {0x67,{0x01,0x00,0x00,0},3,-40}, {0x67,{0x01,0xff,0x00,0},3,215}};
         for (const auto& vector : vectors) {
-            Frame frame{0x41,vector.pid,vector.bytes,vector.length};
+            Frame frame{0x41,vector.pid,{},vector.length};
+            std::copy(vector.bytes.begin(), vector.bytes.end(), frame.payload.begin());
             const auto decoded = decode(frame); CHECK(decoded && std::abs(decoded->value-vector.expected) < 1e-9);
             frame.size = vector.length - 1; CHECK(!decode(frame));
             frame.size = vector.length + 1; CHECK(!decode(frame));
@@ -129,7 +130,7 @@ int main(int argc, char** argv) {
             Frame frame{0x41,0x00,{static_cast<std::uint8_t>(bitmap>>24),static_cast<std::uint8_t>(bitmap>>16),static_cast<std::uint8_t>(bitmap>>8),static_cast<std::uint8_t>(bitmap)},4};
             CHECK(decode(frame)->bitmap == bitmap); frame.size = 3; CHECK(!decode(frame)); frame.size = 5; CHECK(!decode(frame));
         }
-        CHECK(!decode(Frame{0x41,0x20,{},4}));
+        CHECK(!decode(Frame{0x41,0x02,{},4}));
     } else if (test == "freshness") {
         Telemetry telemetry; telemetry.connection(Connection::Connected,0);
         CHECK(telemetry.apply(Decoded{0x0d,42,0},0) == Status::Ok);

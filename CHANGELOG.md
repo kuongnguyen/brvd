@@ -1,5 +1,11 @@
 # Changelog
 
+## UX5 data layer (unreleased, branch `feature/ux5-graphite-automotive`)
+
+Read-only PID catalog (42 Mode 01 PIDs + Mode 09 `0902`), ISO-TP multi-frame parsing, per-channel telemetry,
+readiness decode, RAM-only VIN, and estimated fuel/trip derivation, with host tests (`ux5_*`). LivePoller, UI and
+hardware are unchanged and unverified; see `docs/contracts/GRAPHITE_AUTOMOTIVE_UX5_CONTRACT.md`.
+
 ## P2.5.3 RC2 (2026-12-16)
 
 Drive Focus opens the Bluetooth Device Manager from the header. Live discovery

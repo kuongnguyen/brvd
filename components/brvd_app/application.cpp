@@ -47,7 +47,7 @@ Status Application::tick() noexcept {
     const auto now = clock_.now();
     if (now < requested_at_ || now - requested_at_ >= request_timeout_ms_) {
         transport_.cancel(); parser_.reset(); pending_ = false;
-        telemetry_.note(request_.pid, Status::Timeout);
+        telemetry_.note(request_.pid, Status::Timeout, request_.mode);
         last_result_ = Status::Timeout;
         return Status::Timeout;
     }
@@ -62,10 +62,14 @@ Status Application::tick() noexcept {
     if (parsed == Status::NoResponse) return Status::Ok;
     if (parsed == Status::WrongTransaction) return parsed;
     if (parsed == Status::Ok) {
-        const auto decoded = decode(parser_.frame());
-        parsed = decoded ? telemetry_.apply(*decoded, now) : Status::InvalidResponse;
+        if (request_.mode == 0x09) {
+            parsed = telemetry_.apply_vin(parser_.frame(), now);
+        } else {
+            const auto decoded = decode(parser_.frame());
+            parsed = decoded ? telemetry_.apply(*decoded, now) : Status::InvalidResponse;
+        }
     }
-    if (parsed != Status::Ok) telemetry_.note(request_.pid, parsed);
+    if (parsed != Status::Ok) telemetry_.note(request_.pid, parsed, request_.mode);
     pending_ = false; transport_.cancel(); parser_.reset(); last_result_ = parsed;
     return parsed;
 }

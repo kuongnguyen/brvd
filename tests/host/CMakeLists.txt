@@ -22,15 +22,23 @@ include("${ROOT}/config/cpp17.cmake")
 add_library(brvd_portable
     "${ROOT}/components/brvd_core/core.cpp"
     "${ROOT}/components/brvd_board/board.cpp"
+    "${ROOT}/components/brvd_obd/catalog.cpp"
     "${ROOT}/components/brvd_obd/request.cpp"
     "${ROOT}/components/brvd_obd/parser.cpp"
     "${ROOT}/components/brvd_obd/decoder.cpp"
     "${ROOT}/components/brvd_telemetry/telemetry.cpp"
+    "${ROOT}/components/brvd_telemetry/derived.cpp"
     "${ROOT}/components/brvd_simulator/simulator.cpp"
     "${ROOT}/components/brvd_app/application.cpp"
     "${ROOT}/components/brvd_app/scenarios.cpp")
 foreach(component core board obd telemetry simulator app platform)
     target_include_directories(brvd_portable PUBLIC "${ROOT}/components/brvd_${component}/include")
+endforeach()
+add_executable(brvd_extended_tests extended_tests.cpp)
+target_link_libraries(brvd_extended_tests PRIVATE brvd_portable)
+brvd_cpp17(brvd_extended_tests)
+foreach(test catalog allowlist decode readiness isotp telemetry derived)
+    add_test(NAME ux5_${test} COMMAND brvd_extended_tests ${test})
 endforeach()
 add_executable(brvd_ble_registry_tests ble_registry_tests.cpp
     "${ROOT}/firmware/brvd_ble/ble_manager.cpp"

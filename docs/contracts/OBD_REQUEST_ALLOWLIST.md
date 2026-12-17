@@ -25,3 +25,11 @@ Request acceptance is not a claim of Honda BR-V ECU support.
   diagnostic clear (`04`), arbitrary AT, and non-allowlisted requests.
 - Historical scenarios `S01`–`S10` continue polling the P1.6/P1.7 6-PID baseline
   so recorded scenario signatures remain unchanged.
+
+## UX5 Addendum — catalog allowlist (supersedes the PID lists above for live/parser use)
+
+- `parse_request()` (and therefore `BleObdTransport::submit()`) accepts any Mode `01` PID in the read-only catalog
+  (`brvd/catalog.hpp`, including discovery `00/20/40/60/80`) and exactly Mode `09` PID `02` (`0902`, VIN).
+  Everything else (other modes, other Mode 09 PIDs, AT commands, `22xx`) is still rejected.
+- `SimulatedObdTransport` and `kAllowedPids` keep the 7-PID set so scenarios `S01`–`S10` are unchanged.
+- Details: `GRAPHITE_AUTOMOTIVE_UX5_CONTRACT.md`. Request acceptance is not a claim of ECU support.

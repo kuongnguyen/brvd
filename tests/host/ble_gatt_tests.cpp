@@ -585,8 +585,8 @@ int main() {
               "G7-R11 reject DTC clear 04");
         check(brvd_ble_obd_transport().submit("ATZ", bad_id) == brvd::Status::InvalidRequest && bad_id == 777,
               "G7-R11 reject arbitrary AT command");
-        check(brvd_ble_obd_transport().submit("0902", bad_id) == brvd::Status::InvalidRequest && bad_id == 777,
-              "G7-R11 reject non-allowlisted VIN 0902");
+        check(brvd_ble_obd_transport().submit("0903", bad_id) == brvd::Status::InvalidRequest && bad_id == 777,
+              "G7-R11 reject non-allowlisted Mode 09 PID 03");
     }
 
     brvd::FakeClock clock;
