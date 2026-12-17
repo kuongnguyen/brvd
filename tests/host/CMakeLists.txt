@@ -40,6 +40,13 @@ brvd_cpp17(brvd_extended_tests)
 foreach(test catalog allowlist decode readiness isotp telemetry derived)
     add_test(NAME ux5_${test} COMMAND brvd_extended_tests ${test})
 endforeach()
+add_executable(brvd_graphite_model_tests graphite_model_tests.cpp "${ROOT}/ui/graphite/model.cpp")
+target_include_directories(brvd_graphite_model_tests PRIVATE "${ROOT}/ui/graphite" "${ROOT}/desktop")
+target_link_libraries(brvd_graphite_model_tests PRIVATE brvd_portable)
+brvd_cpp17(brvd_graphite_model_tests)
+foreach(test formatting readiness unavailable vin badges)
+    add_test(NAME ux5_model_${test} COMMAND brvd_graphite_model_tests ${test})
+endforeach()
 add_executable(brvd_ble_registry_tests ble_registry_tests.cpp
     "${ROOT}/firmware/brvd_ble/ble_manager.cpp"
     "${ROOT}/firmware/brvd_ble/elm_init.cpp")

@@ -1,6 +1,6 @@
 # Graphite Automotive UX5 contract (UX5.1 data layer + UI plan)
 
-Status: **data layer implemented and host-tested; UI not started; nothing run on a vehicle.**
+Status: **data layer + UI implemented; host and emulator tested (Linux scratch build); not integrated into firmware; nothing run on a vehicle.**
 Branch `feature/ux5-graphite-automotive` (from 2.7.A `abd3621`). Owner decisions are
 recorded as ✔; everything else is marked ESTIMATE / UNVERIFIED.
 
@@ -8,7 +8,7 @@ recorded as ✔; everything else is marked ESTIMATE / UNVERIFIED.
 
 - Reference = reconstructed demo `BRVD_Graphite_Automotive_RC1.html` + master prompt RC2 (outside repo). ✔ accepted.
 - ✔ Cockpit layout replaces Drive Focus; 5 screens (Drive, My Vehicle, Journeys, Health, Settings), bottom nav, Dark + Light.
-- ✔ Card radius: original 10 → `round(10×1.2) = 12` px (interpretation to be confirmed by owner).
+- ✔ Card radius: original 10 → `10×1.2 = 12` px (confirmed by owner 2026-12-16).
 - ✔ Bold font (Montserrat Bold, OFL, generated with `lv_font_conv`; pin TTF hash + tool version when used).
 - ✔ Dropped: instantaneous power, fuel price, acceleration, "Run demo scan".
 - ✔ Real car photo supplied by owner (`honda-brv-2023-05.png.webp`, 800×366 RGBA); never self-rendered; converted
@@ -75,6 +75,32 @@ no fuel level, range or price. Implemented in `brvd/derived.hpp`.
   wired**. `ATST32` ≈ 200 ms/transaction with 3 ECUs ⇒ extra slots risk core staleness; response-count / `ATSH` tricks
   are unverified. Needs a separate decision + on-vehicle test.
 - Moving-vehicle behaviour, Mode 03 DTC list, ATRV in transport, per-tier freshness, fuel accuracy: not observed.
-- UI (theme, components, screens, font generation, photo asset), emulator captures vs. demo, ESP-IDF/firmware build,
-  desktop build and any hardware test are not done in this stage.
+- Firmware integration (replacing `main/drive_focus_main.cpp`, Bluetooth manager reachable from Settings, GT911 touch,
+  flash/RAM placement of the ~175 KB photo + fonts), ESP-IDF build, Windows desktop CMake build and any hardware test are
+  **not done** and need separate authorization.
 - Raw Vgate log contains VIN/Cal-ID/BLE IDs and must never be committed; test vectors use a synthetic `SAMPLE` VIN.
+
+## 7. UI (implemented in `ui/graphite/`, UX5.3)
+
+- `model.{hpp,cpp}`: pure formatting from `Snapshot` + `TripSummary` (no LVGL). `view.{hpp,cpp}`: LVGL 9.4 view
+  (`brvd::gfx::View`), header + 5 pages + bottom nav, Dark/Light through shared styles. `theme.hpp`: palette, radius 12.
+  Added tokens not in the demo: warn (`#f0b429`/`#9a5b00`), danger (`#ff6b6b`/`#c62828`), light-theme photo backing.
+- Fonts `ui/graphite/fonts/brvd_bold_{14,16,22,28,88}.c`: Montserrat Bold (OFL), TTF SHA-256
+  `bc6e854971cea46b463be6f9eef4d9cd52f51cfc1fc0dd90c9d3e6483dc0ec61`
+  (`JulietaUla/Montserrat/fonts/ttf/Montserrat-Bold.ttf`), `lv_font_conv@1.5.3 --bpp 4 --format lvgl --no-compress`,
+  ranges `0x20-0x7E` + `0xB0`; size 88 = digits and `-` only (speed). Regenerate with the same command.
+- Photo `assets/honda_brv_photo.{png,c}`: owner-supplied photo, cropped to its alpha bounding box and resized once to
+  340×171 (Pillow, premultiplied Lanczos); `tools/ux5-image-to-lvgl.py` writes RGB565A8 (174 420 B).
+- Deviations from the demo (all intentional, owner-aligned): status badges in the header; "ECU VOLTAGE" (Mode 01 `0142`)
+  instead of battery voltage; Drive "ENGINE LOAD" shows `--`/NO DATA on live data until the poller reads `0104`;
+  Journeys has no history (storage not connected, time unverified) and shows only this-boot trip values labelled EST.;
+  Health has no scan button, no DTC list (Mode 03 not implemented) and shows readiness since clear / this cycle;
+  Settings holds Connectivity (Bluetooth manager OPEN button = callback only, Wi-Fi NOT IMPLEMENTED), Display (theme),
+  system rows; nav button radius 8.
+- Tests: host `ux5_model_*` (`tests/host/graphite_model_tests.cpp`) and emulator `UX5_*` (`desktop/graphite_tests.cpp`,
+  fixtures `desktop/graphite_scene.hpp`: render all pages × themes × 5 scene kinds, state tags, badges, navigation +
+  text-fit/overlap check, determinism, 20-cycle lifecycle with no LVGL heap growth).
+- Observed 2026-12-16: host ctest 41/41; emulator cases render/states/badges/navigation/determinism/lifecycle PASS on a
+  **Linux scratch build** (LVGL v9.4.0 pinned commit, SDL 2.30.0 dummy driver, `desktop/lv_conf.h`); captures reviewed by
+  eye (Dark + Light, 5 pages). The repo's Windows `desktop/CMakeLists.txt` targets `brvd_graphite_tests`/`UX5_*` were
+  added but **not built**. Old Drive Focus targets and tests are unchanged.
