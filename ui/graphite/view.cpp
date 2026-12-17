@@ -514,7 +514,7 @@ void View::refresh_health() {
         set_text(dtc_message_, "NO STORED CODES"); tone(dtc_message_, Tone::Accent, true);
         set_text(dtc_reason_, "The ECU reported no stored trouble codes (Mode 03)");
     } else { set_text(dtc_message_, ""); set_text(dtc_reason_, ""); }
-    char range[24];
+    char range[40];
     if (listed > 0) std::snprintf(range, sizeof range, "%d-%d OF %d", dtc_page_ * per + 1, std::min(listed, (dtc_page_ + 1) * per), listed);
     else range[0] = '\0';
     set_text(dtc_range_, range);
