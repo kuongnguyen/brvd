@@ -26,6 +26,15 @@ public:
     void on_brightness_changed(void (*callback)(void*, std::uint8_t), void* context) noexcept {
         brightness_cb_ = callback; brightness_ctx_ = context;
     }
+    // Idle auto screen-off timeout in minutes (0 = OFF, 1, 3, 5, 10; default 3). set_sleep_minutes() never notifies.
+    static constexpr std::array<std::uint8_t, 5> kSleepPresets{{0, 1, 3, 5, 10}};
+    static constexpr std::uint8_t kDefaultSleepMinutes = 3;
+    static std::uint8_t sanitize_sleep_minutes(std::uint8_t minutes) noexcept;
+    void set_sleep_minutes(std::uint8_t minutes);
+    std::uint8_t sleep_minutes() const noexcept { return sleep_minutes_; }
+    void on_sleep_changed(void (*callback)(void*, std::uint8_t), void* context) noexcept {
+        sleep_cb_ = callback; sleep_ctx_ = context;
+    }
     // Speed / RPM colour alerts (contract section 10). set_alerts() is for boot-time load and never notifies.
     enum class AlertAction : std::uint8_t { Open, Back, Enable, Preset0, Preset1, Preset2, Preset3, Preset4,
                                             SpeedMinus, SpeedPlus, CautionMinus, CautionPlus, AlarmMinus, AlarmPlus, Cold, Count };
@@ -82,6 +91,7 @@ private:
     static void swipe_event(lv_event_t* event);
     static void alert_event(lv_event_t* event);
     static void brightness_event(lv_event_t* event);
+    static void sleep_event(lv_event_t* event);
 
     lv_obj_t* screen_{nullptr};
     lv_obj_t* root_{nullptr};
@@ -93,6 +103,12 @@ private:
     std::uint8_t brightness_{kDefaultBrightness};
     void (*brightness_cb_)(void*, std::uint8_t){nullptr};
     void* brightness_ctx_{nullptr};
+    std::array<lv_obj_t*, 2> sleep_buttons_{};
+    std::array<NavContext, 2> sleep_context_{};
+    lv_obj_t* sleep_value_{nullptr};
+    std::uint8_t sleep_minutes_{kDefaultSleepMinutes};
+    void (*sleep_cb_)(void*, std::uint8_t){nullptr};
+    void* sleep_ctx_{nullptr};
     lv_obj_t* bluetooth_button_{nullptr};
     Page page_{Page::Drive};
     Theme theme_{Theme::Dark};

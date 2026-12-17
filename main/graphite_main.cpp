@@ -61,6 +61,12 @@ struct Firmware {
     std::uint8_t brightness{brvd::gfx::View::kDefaultBrightness};
     bool brightness_dirty{};
     std::uint32_t brightness_changed_at{};
+    std::uint8_t sleep_minutes{brvd::gfx::View::kDefaultSleepMinutes};
+    bool sleep_dirty{};
+    std::uint32_t sleep_changed_at{};
+    std::uint32_t last_activity_ms{};
+    bool screen_sleeping{};
+    bool swallow_touch_until_release{};
 };
 
 std::uint32_t ticks() { return static_cast<std::uint32_t>(esp_timer_get_time() / 1000); }
@@ -69,7 +75,38 @@ std::uint32_t ticks() { return static_cast<std::uint32_t>(esp_timer_get_time() /
 constexpr char kAlertNamespace[] = "brvd_ux5";
 constexpr char kAlertKey[] = "alerts";
 constexpr char kBrightnessKey[] = "bright";
+constexpr char kSleepKey[] = "sleep";
 constexpr std::uint32_t kAlertFlushMs = 2000;           // debounce stepper taps so flash is written once per edit session
+
+std::uint8_t load_sleep_minutes() {
+    std::uint8_t value = brvd::gfx::View::kDefaultSleepMinutes;
+    nvs_handle_t handle{};
+    if (nvs_open(kAlertNamespace, NVS_READONLY, &handle) != ESP_OK) return value;
+    std::uint8_t stored{};
+    if (nvs_get_u8(handle, kSleepKey, &stored) == ESP_OK) value = brvd::gfx::View::sanitize_sleep_minutes(stored);
+    nvs_close(handle);
+    return value;
+}
+void save_sleep_minutes(std::uint8_t minutes) {
+    nvs_handle_t handle{};
+    esp_err_t err = nvs_open(kAlertNamespace, NVS_READWRITE, &handle);
+    if (err == ESP_OK) {
+        err = nvs_set_u8(handle, kSleepKey, minutes);
+        if (err == ESP_OK) err = nvs_commit(handle);
+        nvs_close(handle);
+    }
+    if (err == ESP_OK) ESP_LOGI(kTag, "Screen sleep saved minutes=%u", static_cast<unsigned>(minutes));
+    else ESP_LOGW(kTag, "Screen sleep save failed err=0x%x", static_cast<unsigned>(err));
+}
+
+void wake_screen(Firmware& state, std::uint32_t now, const char* reason) {
+    state.last_activity_ms = now;
+    if (!state.screen_sleeping) return;
+    state.screen_sleeping = false;
+    lv_refr_now(state.display);
+    (void)state.board.backlight(state.brightness);
+    ESP_LOGI(kTag, "Screen wake (%s) -> backlight=%u%%", reason, static_cast<unsigned>(state.brightness));
+}
 
 std::uint8_t load_brightness() {
     std::uint8_t value = brvd::gfx::View::kDefaultBrightness;
@@ -150,6 +187,24 @@ void read_touch(lv_indev_t* input, lv_indev_data_t* data) {
     auto* state = static_cast<Firmware*>(lv_indev_get_user_data(input));
     brvd::display::Touch sample;
     ESP_ERROR_CHECK(state->board.read_touch(sample));
+    if (sample.pressed) {
+        const auto now = ticks();
+        if (state->screen_sleeping) {
+            // Wake on touch and swallow this tap until release so no underlying button is triggered blindly.
+            state->swallow_touch_until_release = true;
+            wake_screen(*state, now, "touch");
+        } else {
+            state->last_activity_ms = now;
+        }
+    }
+    if (state->swallow_touch_until_release) {
+        data->state = LV_INDEV_STATE_RELEASED;
+        data->point.x = state->last_touch.x;
+        data->point.y = state->last_touch.y;
+        if (!sample.pressed) state->swallow_touch_until_release = false;
+        state->last_touch.pressed = false;
+        return;
+    }
     data->state = sample.pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
     data->point.x = sample.pressed ? sample.x : state->last_touch.x;
     data->point.y = sample.pressed ? sample.y : state->last_touch.y;
@@ -184,7 +239,7 @@ void render_snapshot(Firmware& state, const brvd::Snapshot& snapshot, bool force
     state.view->update(state.model);
     state.bluetooth.set_badges(state.model.source_badge, state.model.ble_badge, state.model.obd_badge);
     state.update_us = esp_timer_get_time() - state.pending_update;
-    if (force_refresh || lv_screen_active() == state.main_screen) {
+    if (!state.screen_sleeping && (force_refresh || lv_screen_active() == state.main_screen)) {
         const auto refresh_start = esp_timer_get_time();
         lv_refr_now(state.display);
         state.refresh_us = esp_timer_get_time() - refresh_start;
@@ -297,9 +352,19 @@ extern "C" void app_main() {
     state->view->on_brightness_changed([](void* context, std::uint8_t percent) {
         auto* firmware = static_cast<Firmware*>(context);
         firmware->brightness = percent;
-        (void)firmware->board.backlight(percent);
+        firmware->last_activity_ms = ticks();
+        if (!firmware->screen_sleeping) (void)firmware->board.backlight(percent);
         firmware->brightness_dirty = true;
         firmware->brightness_changed_at = ticks();
+    }, state);
+    state->sleep_minutes = load_sleep_minutes();
+    state->view->set_sleep_minutes(state->sleep_minutes);
+    state->view->on_sleep_changed([](void* context, std::uint8_t minutes) {
+        auto* firmware = static_cast<Firmware*>(context);
+        firmware->sleep_minutes = minutes;
+        firmware->last_activity_ms = ticks();
+        firmware->sleep_dirty = true;
+        firmware->sleep_changed_at = ticks();
     }, state);
     state->demo = brvd::desktop::make_scene(brvd::desktop::SceneKind::Normal, false).snapshot;
     select_scenario(*state, 0);
@@ -324,7 +389,7 @@ extern "C" void app_main() {
     lv_indev_set_display(input, state->display);
     lv_indev_set_user_data(input, state);
     lv_indev_set_read_cb(input, read_touch);
-    state->last_step = state->last_live_render = state->last_live_log = state->last_heartbeat = ticks();
+    state->last_step = state->last_live_render = state->last_live_log = state->last_heartbeat = state->last_activity_ms = ticks();
     ESP_LOGI(kTag, "GRAPHITE_READY LVGL=9.4.0 GT911=0x%02x; mode=%s objects=%u",
              state->board.touch_address(), state->live_mode ? "LIVE_STANDBY" : "SIMULATED",
              state->view->object_count());
@@ -365,6 +430,20 @@ extern "C" void app_main() {
             state->last_step = now;
         }
 
+        const bool moving = state->live_mode && state->poller.ecu_online() &&
+                            state->model.speed.current && state->model.speed_kmh > 0.5;
+        if (moving) {
+            if (state->screen_sleeping) wake_screen(*state, now, "vehicle_moving");
+            else state->last_activity_ms = now;
+        } else if (!state->screen_sleeping && state->backlight_ready && state->sleep_minutes > 0) {
+            const std::uint32_t timeout_ms = static_cast<std::uint32_t>(state->sleep_minutes) * 60000u;
+            if (now - state->last_activity_ms >= timeout_ms) {
+                state->screen_sleeping = true;
+                (void)state->board.backlight(0);
+                ESP_LOGI(kTag, "Screen sleep (idle %um)", static_cast<unsigned>(state->sleep_minutes));
+            }
+        }
+
         if (state->alerts_dirty && now - state->alerts_changed_at >= kAlertFlushMs) {
             state->alerts_dirty = false;
             save_alerts(state->view->alerts());
@@ -372,6 +451,10 @@ extern "C" void app_main() {
         if (state->brightness_dirty && now - state->brightness_changed_at >= kAlertFlushMs) {
             state->brightness_dirty = false;
             save_brightness(state->brightness);
+        }
+        if (state->sleep_dirty && now - state->sleep_changed_at >= kAlertFlushMs) {
+            state->sleep_dirty = false;
+            save_sleep_minutes(state->sleep_minutes);
         }
         if (now - state->last_heartbeat >= 5000) {
             state->view->set_storage_text(brvd::log::state_label());
