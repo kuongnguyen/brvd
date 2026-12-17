@@ -162,6 +162,9 @@ no fuel level, range or price. Implemented in `brvd/derived.hpp`.
   over the ESP32-P4 High-Speed USB OTG port (`USB3` on JC4880P443C_I_W) via `espressif/esp_tinyusb`; local file writes
   pause and close automatically when a PC claims the USB drive and resume on disconnect. `USB2` (USB-Serial-JTAG)
   remains dedicated to flashing and serial console. Settings → Storage reflects `Internal 4MB` / `USB PC Mode`.
+- Display brightness control (UX5.11): Settings → DISPLAY AND SYSTEM includes a `Brightness` stepper (`-` / `10%–100%`
+  / `+`, step `10%`, default `50%`; minimum `10%` prevents accidental blackout while driving). Changes apply immediately
+  via `Board::backlight()` (LEDC 5 kHz PWM on GPIO23) and persist to NVS (`brvd_ux5`/`bright`) after a 2 s debounce.
 - Observed 2026-12-16 (Linux, ESP-IDF v6.1.1, esp32p4): both profiles configure and **build** — Graphite
   `brvd.bin` 0x14B040 B (35 % of the 2 MB slot free), Drive Focus 0x14F0D0 B; emulator `render` still passes after the one
   format-cast fix in `view.cpp`. Not observed: boot, display, touch, BLE, timing, free internal heap, LVGL pool use

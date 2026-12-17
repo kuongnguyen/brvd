@@ -318,22 +318,29 @@ void View::build_settings(lv_obj_t* p) {
     alert_buttons_[static_cast<std::size_t>(AlertAction::Open)] = button(p, 274, 76 + 224 + 4, 100, 36, "OPEN", &brvd_bold_16);
     card(p, 400, 40, 384, 320);
     text(p, pg, "DISPLAY AND SYSTEM", &brvd_bold_14, &st_muted_, 414, 50, 240, 16);
-    const char* right_names[] = {"Theme", "Resolution", "Storage", "Time", "Build"};
-    const char* right_values[] = {"", "800 x 480", "Not connected", "Unverified", "UX5 prototype"};
-    for (int i = 0; i < 5; ++i) {
-        const int y = 76 + i * 56;
-        if (i > 0) box(p, 414, y - 6, 356, 1, &st_line_);
-        text(p, pg, right_names[i], &brvd_bold_16, &st_txt_, 414, y + 12, 150, 20);
-        if (i > 0) {
-            auto* val = text(p, pg, right_values[i], &brvd_bold_16, &st_txt_, 570, y + 12, 200, 20, LV_TEXT_ALIGN_RIGHT);
-            if (i == 2) storage_value_ = val;
+    const char* right_names[] = {"Theme", "Brightness", "Resolution", "Storage", "Time", "Build"};
+    const char* right_values[] = {"", "", "800 x 480", "Not connected", "Unverified", "UX5 prototype"};
+    for (int i = 0; i < 6; ++i) {
+        const int y = 72 + i * 46;
+        if (i > 0) box(p, 414, y - 2, 356, 1, &st_line_);
+        text(p, pg, right_names[i], &brvd_bold_16, &st_txt_, 414, y + 10, 150, 20);
+        if (i >= 2) {
+            auto* val = text(p, pg, right_values[i], &brvd_bold_16, &st_txt_, 570, y + 10, 200, 20, LV_TEXT_ALIGN_RIGHT);
+            if (i == 3) storage_value_ = val;
         }
     }
     for (int i = 0; i < 2; ++i) {
-        theme_buttons_[i] = button(p, 594 + i * 92, 76 + 4, 84, 36, i == 0 ? "DARK" : "LIGHT", &brvd_bold_14);
+        theme_buttons_[i] = button(p, 594 + i * 92, 76, 84, 34, i == 0 ? "DARK" : "LIGHT", &brvd_bold_14);
         theme_context_[i] = {this, i};
         lv_obj_add_style(theme_buttons_[i], &st_fill_, LV_STATE_CHECKED);
         lv_obj_add_event_cb(theme_buttons_[i], theme_event, LV_EVENT_CLICKED, &theme_context_[i]);
+    }
+    brightness_buttons_[0] = button(p, 594, 122, 48, 34, "-", &brvd_bold_16);
+    brightness_value_ = text(p, pg, "50%", &brvd_bold_16, &st_txt_, 646, 129, 72, 20, LV_TEXT_ALIGN_CENTER);
+    brightness_buttons_[1] = button(p, 722, 122, 48, 34, "+", &brvd_bold_16);
+    for (int i = 0; i < 2; ++i) {
+        brightness_context_[i] = {this, i == 0 ? -static_cast<int>(kBrightnessStep) : static_cast<int>(kBrightnessStep)};
+        lv_obj_add_event_cb(brightness_buttons_[i], brightness_event, LV_EVENT_CLICKED, &brightness_context_[i]);
     }
     {
         const auto index = static_cast<std::size_t>(AlertAction::Open);
@@ -448,6 +455,14 @@ void View::alert_event(lv_event_t* event) {
     auto* context = static_cast<NavContext*>(lv_event_get_user_data(event));
     context->view->alert_action(static_cast<AlertAction>(context->index));
 }
+void View::brightness_event(lv_event_t* event) {
+    auto* context = static_cast<NavContext*>(lv_event_get_user_data(event));
+    const int next = std::clamp<int>(static_cast<int>(context->view->brightness_) + context->index,
+                                     kMinBrightness, kMaxBrightness);
+    if (next == static_cast<int>(context->view->brightness_)) return;
+    context->view->set_brightness(static_cast<std::uint8_t>(next));
+    if (context->view->brightness_cb_) context->view->brightness_cb_(context->view->brightness_ctx_, context->view->brightness_);
+}
 
 lv_obj_t* View::button(lv_obj_t* parent, int x, int y, int w, int h, const char* caption, const lv_font_t* font, int page) {
     auto* object = lv_obj_create(parent);
@@ -505,6 +520,8 @@ void View::apply_palette() {
         }
     }
     if (bluetooth_button_) lv_obj_set_style_text_color(lv_obj_get_child(bluetooth_button_, 0), color(c.accent), 0);
+    for (auto* b : brightness_buttons_)
+        if (b) lv_obj_set_style_text_color(lv_obj_get_child(b, 0), color(c.accent), 0);
     refresh_alerts();
 }
 
@@ -551,6 +568,16 @@ void View::set_theme(Theme theme) {
 }
 void View::set_storage_text(const char* value) {
     if (storage_value_ && value) set_text(storage_value_, value);
+}
+void View::set_brightness(std::uint8_t percent) {
+    const int clamped = std::clamp<int>(percent, kMinBrightness, kMaxBrightness);
+    brightness_ = static_cast<std::uint8_t>((clamped / kBrightnessStep) * kBrightnessStep);
+    if (brightness_ < kMinBrightness) brightness_ = kMinBrightness;
+    if (brightness_value_) {
+        char buf[8];
+        std::snprintf(buf, sizeof buf, "%u%%", static_cast<unsigned>(brightness_));
+        set_text(brightness_value_, buf);
+    }
 }
 
 void View::update(const Model& m) {

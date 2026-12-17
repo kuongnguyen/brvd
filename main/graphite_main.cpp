@@ -58,6 +58,9 @@ struct Firmware {
     bool live_mode{};
     bool alerts_dirty{};                       // alert settings changed; flushed to NVS after a quiet period
     std::uint32_t alerts_changed_at{};
+    std::uint8_t brightness{brvd::gfx::View::kDefaultBrightness};
+    bool brightness_dirty{};
+    std::uint32_t brightness_changed_at{};
 };
 
 std::uint32_t ticks() { return static_cast<std::uint32_t>(esp_timer_get_time() / 1000); }
@@ -65,7 +68,33 @@ std::uint32_t ticks() { return static_cast<std::uint32_t>(esp_timer_get_time() /
 // Speed/RPM alert settings (contract section 10). One small blob; anything unreadable falls back to the defaults.
 constexpr char kAlertNamespace[] = "brvd_ux5";
 constexpr char kAlertKey[] = "alerts";
+constexpr char kBrightnessKey[] = "bright";
 constexpr std::uint32_t kAlertFlushMs = 2000;           // debounce stepper taps so flash is written once per edit session
+
+std::uint8_t load_brightness() {
+    std::uint8_t value = brvd::gfx::View::kDefaultBrightness;
+    nvs_handle_t handle{};
+    if (nvs_open(kAlertNamespace, NVS_READONLY, &handle) != ESP_OK) return value;
+    std::uint8_t stored{};
+    if (nvs_get_u8(handle, kBrightnessKey, &stored) == ESP_OK) {
+        const int clamped = std::clamp<int>(stored, brvd::gfx::View::kMinBrightness, brvd::gfx::View::kMaxBrightness);
+        value = static_cast<std::uint8_t>((clamped / brvd::gfx::View::kBrightnessStep) * brvd::gfx::View::kBrightnessStep);
+        if (value < brvd::gfx::View::kMinBrightness) value = brvd::gfx::View::kMinBrightness;
+    }
+    nvs_close(handle);
+    return value;
+}
+void save_brightness(std::uint8_t percent) {
+    nvs_handle_t handle{};
+    esp_err_t err = nvs_open(kAlertNamespace, NVS_READWRITE, &handle);
+    if (err == ESP_OK) {
+        err = nvs_set_u8(handle, kBrightnessKey, percent);
+        if (err == ESP_OK) err = nvs_commit(handle);
+        nvs_close(handle);
+    }
+    if (err == ESP_OK) ESP_LOGI(kTag, "Brightness saved percent=%u", static_cast<unsigned>(percent));
+    else ESP_LOGW(kTag, "Brightness save failed err=0x%x", static_cast<unsigned>(err));
+}
 
 brvd::gfx::AlertConfig load_alerts() {
     brvd::gfx::AlertConfig config;
@@ -108,9 +137,10 @@ void flush(lv_display_t* display, const lv_area_t* area, std::uint8_t*) {
             state->pending_update = 0;
         }
         if (!state->backlight_ready) {
-            ESP_ERROR_CHECK(state->board.backlight(50));
+            ESP_ERROR_CHECK(state->board.backlight(state->brightness));
             state->backlight_ready = true;
-            ESP_LOGI(kTag, "Backlight ready after first Graphite frame");
+            ESP_LOGI(kTag, "Backlight ready (%u%%) after first Graphite frame",
+                     static_cast<unsigned>(state->brightness));
         }
     }
     lv_display_flush_ready(display);
@@ -262,6 +292,15 @@ extern "C" void app_main() {
         auto* firmware = static_cast<Firmware*>(context);
         firmware->alerts_dirty = true; firmware->alerts_changed_at = ticks();
     }, state);
+    state->brightness = load_brightness();
+    state->view->set_brightness(state->brightness);
+    state->view->on_brightness_changed([](void* context, std::uint8_t percent) {
+        auto* firmware = static_cast<Firmware*>(context);
+        firmware->brightness = percent;
+        (void)firmware->board.backlight(percent);
+        firmware->brightness_dirty = true;
+        firmware->brightness_changed_at = ticks();
+    }, state);
     state->demo = brvd::desktop::make_scene(brvd::desktop::SceneKind::Normal, false).snapshot;
     select_scenario(*state, 0);
     if (state->bluetooth.has_saved_peer()) {
@@ -329,6 +368,10 @@ extern "C" void app_main() {
         if (state->alerts_dirty && now - state->alerts_changed_at >= kAlertFlushMs) {
             state->alerts_dirty = false;
             save_alerts(state->view->alerts());
+        }
+        if (state->brightness_dirty && now - state->brightness_changed_at >= kAlertFlushMs) {
+            state->brightness_dirty = false;
+            save_brightness(state->brightness);
         }
         if (now - state->last_heartbeat >= 5000) {
             state->view->set_storage_text(brvd::log::state_label());

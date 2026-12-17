@@ -19,6 +19,13 @@ public:
     void step_page(int delta);
     void set_theme(Theme theme);
     void set_storage_text(const char* value);
+    // Display backlight brightness (10..100 %, step 10 %). set_brightness() is for boot-time load and never notifies.
+    static constexpr std::uint8_t kMinBrightness = 10, kMaxBrightness = 100, kBrightnessStep = 10, kDefaultBrightness = 50;
+    void set_brightness(std::uint8_t percent);
+    std::uint8_t brightness() const noexcept { return brightness_; }
+    void on_brightness_changed(void (*callback)(void*, std::uint8_t), void* context) noexcept {
+        brightness_cb_ = callback; brightness_ctx_ = context;
+    }
     // Speed / RPM colour alerts (contract section 10). set_alerts() is for boot-time load and never notifies.
     enum class AlertAction : std::uint8_t { Open, Back, Enable, Preset0, Preset1, Preset2, Preset3, Preset4,
                                             SpeedMinus, SpeedPlus, CautionMinus, CautionPlus, AlarmMinus, AlarmPlus, Cold, Count };
@@ -74,11 +81,18 @@ private:
     static void gesture_event(lv_event_t* event);
     static void swipe_event(lv_event_t* event);
     static void alert_event(lv_event_t* event);
+    static void brightness_event(lv_event_t* event);
 
     lv_obj_t* screen_{nullptr};
     lv_obj_t* root_{nullptr};
     std::array<lv_obj_t*, static_cast<std::size_t>(Page::Count)> pages_{}, nav_{};
     std::array<lv_obj_t*, 2> theme_buttons_{};
+    std::array<lv_obj_t*, 2> brightness_buttons_{};
+    std::array<NavContext, 2> brightness_context_{};
+    lv_obj_t* brightness_value_{nullptr};
+    std::uint8_t brightness_{kDefaultBrightness};
+    void (*brightness_cb_)(void*, std::uint8_t){nullptr};
+    void* brightness_ctx_{nullptr};
     lv_obj_t* bluetooth_button_{nullptr};
     Page page_{Page::Drive};
     Theme theme_{Theme::Dark};
