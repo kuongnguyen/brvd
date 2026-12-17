@@ -208,6 +208,28 @@ int main(int argc, char** argv) {
         }
         j = gfx::present_journeys(&h, model(SceneKind::Disconnected, true), 0, off);
         CHECK(std::string(j.status.data()) == "DISCONNECTED");
+    } else if (test == "health") {
+        const auto n = model(SceneKind::Normal);
+        CHECK(n.dtc_list_ok && n.dtc_listed == 0 && text(n.dtc_state) == "NO STORED CODES" && n.dtc_state.tone == gfx::Tone::Accent);
+        CHECK(text(n.mil) == "OFF" && text(n.dtc) == "0" && text(n.ready_summary).find("DONE") != std::string::npos);
+        const auto c = model(SceneKind::Codes, true);
+        CHECK(c.dtc_list_ok && c.dtc_listed == 8 && c.dtc_reported == 8 && text(c.dtc_state) == "8 STORED" && c.dtc_state.tone == gfx::Tone::Warn);
+        CHECK(std::string(c.dtc_codes[0].data()) == "P0133" && std::string(c.dtc_codes[3].data()) == "U0100" &&
+              std::string(c.dtc_codes[4].data()) == "B3234" && std::string(c.dtc_codes[7].data()) == "P0300");
+        CHECK(text(c.mil) == "ON" && c.mil.tone == gfx::Tone::Danger && text(c.dtc) == "8");
+        auto scene = desktop::make_scene(SceneKind::Codes, true);                 // ECU count disagrees with the list
+        scene.snapshot.channels[static_cast<std::size_t>(Ch::DtcCount)].value = 3;
+        CHECK(text(gfx::present(scene.snapshot, scene.trip).dtc_state) == "8 LISTED, COUNT 3");
+        const auto d = model(SceneKind::Disconnected, true);
+        CHECK(!d.dtc_list_ok && d.dtc_listed == 0 && is(d.dtc_state, "DISCONNECTED") && std::string(d.dtc_reason) == "No vehicle link");
+        const auto f = model(SceneKind::Faults, true);
+        CHECK(!f.dtc_list_ok && text(f.dtc_state) == "NO DATA" && std::string(f.dtc_reason) == "ECU did not answer Mode 03");
+        const auto e = model(SceneKind::Empty, true);
+        CHECK(!e.dtc_list_ok && text(e.dtc_state) == "NOT READ");                // connected, never read
+        auto old = desktop::make_scene(SceneKind::Codes, true);                  // older than kDtcStaleMs: not shown as a list
+        old.snapshot.dtc.validity = Validity::Stale;
+        const auto s = gfx::present(old.snapshot, old.trip);
+        CHECK(!s.dtc_list_ok && text(s.dtc_state) == "STALE" && s.dtc_listed == 0);
     } else return 2;
     return 0;
 }

@@ -33,7 +33,7 @@ lv_obj_t* View::text(lv_obj_t* parent, int page, const char* value, const lv_fon
     lv_obj_set_style_text_font(label, font, 0);
     lv_obj_set_style_text_align(label, align, 0);
     lv_obj_add_style(label, style, 0);
-    labels_.push_back({label, x, y + (page >= 0 ? kHeader : 0), w, h, page});
+    labels_.push_back({label, x, y + (page >= 0 ? kHeader : 0), w, h, page, build_group_});
     return label;
 }
 lv_obj_t* View::box(lv_obj_t* parent, int x, int y, int w, int h, lv_style_t* style) {
@@ -112,6 +112,7 @@ View::View(lv_obj_t* screen) : screen_(screen) {
     lv_obj_add_event_cb(root_, swipe_event, LV_EVENT_RELEASED, this);
     apply_palette();
     set_page(Page::Drive);
+    set_health_tab(HealthTab::Codes);
     update(Model{});
 }
 View::~View() {
@@ -353,32 +354,148 @@ void View::journey_event(lv_event_t* event) {
 
 void View::build_health(lv_obj_t* p) {
     constexpr int pg = 3;
-    text(p, pg, "Vehicle Health", &brvd_bold_22, &st_txt_, 16, 6, 300, 26);
-    card(p, 16, 40, 250, 96);
-    text(p, pg, "MIL / DTC (READ ONLY)", &brvd_bold_14, &st_muted_, 30, 48, 220, 16);
-    mil_ = text(p, pg, "--", &brvd_bold_28, &st_txt_, 30, 66, 110, 34);
-    dtc_ = text(p, pg, "--", &brvd_bold_22, &st_txt_, 140, 70, 50, 28, LV_TEXT_ALIGN_RIGHT);
-    text(p, pg, "DTC", &brvd_bold_14, &st_muted_, 196, 76, 50, 16);
-    text(p, pg, "CODE LIST NOT IMPLEMENTED", &brvd_bold_14, &st_muted_, 30, 110, 226, 16);
-    card(p, 16, 146, 250, 214);
-    const char* names[] = {"Warm-ups since clear", "Distance since clear", "Fuel system", "Short-term trim B1", "Long-term trim B1"};
-    lv_obj_t** targets[] = {&warmups_, &dist_clear_, &fuel_system_, &stft_, &ltft_};
-    for (int i = 0; i < 5; ++i) {
-        const int y = 154 + i * 41;
-        text(p, pg, names[i], &brvd_bold_14, &st_muted_, 30, y, 224, 16);
-        *targets[i] = text(p, pg, "--", &brvd_bold_16, &st_txt_, 30, y + 17, 224, 20);
+    build_group_ = -1;
+    text(p, pg, "Vehicle Health", &brvd_bold_22, &st_txt_, 16, 10, 240, 26);
+    static const char* const kTabs[] = {"CODES", "READY", "ENGINE"};
+    for (std::size_t i = 0; i < 3; ++i) {
+        health_buttons_[i] = button(p, 456 + static_cast<int>(i) * 112, 0, 104, 48, kTabs[i], &brvd_bold_16, pg);
+        lv_obj_add_style(health_buttons_[i], &st_fill_, LV_STATE_CHECKED);
+        health_context_[i] = {this, static_cast<int>(i)};
+        lv_obj_add_event_cb(health_buttons_[i], health_event, LV_EVENT_CLICKED, &health_context_[i]);
     }
-    card(p, 278, 40, 506, 320);
-    text(p, pg, "READINESS (MODE 01, READ ONLY)", &brvd_bold_14, &st_muted_, 292, 50, 290, 16);
-    text(p, pg, "SINCE CLEAR", &brvd_bold_14, &st_muted_, 586, 50, 96, 16);
-    text(p, pg, "THIS CYCLE", &brvd_bold_14, &st_muted_, 690, 50, 88, 16);
+    for (std::size_t g = 0; g < health_group_.size(); ++g) {
+        auto* group = lv_obj_create(p);
+        lv_obj_remove_style_all(group);
+        lv_obj_set_pos(group, 0, 0); lv_obj_set_size(group, 800, kContent);
+        lv_obj_remove_flag(group, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(group, LV_OBJ_FLAG_SCROLLABLE);
+        health_group_[g] = group;
+        build_group_ = static_cast<int>(g);
+        if (g == 0) build_health_codes(group); else if (g == 1) build_health_ready(group); else build_health_engine(group);
+    }
+    build_group_ = -1;
+}
+
+void View::build_health_codes(lv_obj_t* g) {
+    constexpr int pg = 3;
+    card(g, 16, 56, 768, 304);
+    text(g, pg, "MIL / CODES (READ ONLY)", &brvd_bold_14, &st_muted_, 30, 66, 240, 16);
+    text(g, pg, "STORED TROUBLE CODES (MODE 03)", &brvd_bold_14, &st_muted_, 294, 66, 360, 16);
+    text(g, pg, "MIL", &brvd_bold_14, &st_muted_, 30, 96, 60, 16);
+    mil_ = text(g, pg, "--", &brvd_bold_28, &st_txt_, 30, 114, 110, 34);
+    text(g, pg, "CODES", &brvd_bold_14, &st_muted_, 150, 96, 80, 16);
+    dtc_ = text(g, pg, "--", &brvd_bold_28, &st_txt_, 150, 114, 100, 34);
+    dtc_status_ = text(g, pg, "", &brvd_bold_16, &st_txt_, 30, 164, 240, 20);
+    text(g, pg, "READ ONLY, NEVER CLEARED", &brvd_bold_14, &st_muted_, 30, 322, 240, 16);
+    box(g, 278, 70, 1, 280, &st_line_);
+    for (std::size_t i = 0; i < kDtcPerPage; ++i) {
+        const int col = static_cast<int>(i % 2), row = static_cast<int>(i / 2);
+        const int x = 294 + col * 242, y = 92 + row * 56;
+        if (col == 0 && row > 0) dtc_dividers_[static_cast<std::size_t>(row - 1)] = box(g, 294, y - 4, 474, 1, &st_line_);
+        dtc_code_[i] = text(g, pg, "", &brvd_bold_22, &st_txt_, x, y + 10, 104, 28);
+        dtc_category_[i] = text(g, pg, "", &brvd_bold_14, &st_muted_, x + 108, y + 16, 124, 18);
+    }
+    dtc_message_ = text(g, pg, "", &brvd_bold_22, &st_txt_, 294, 148, 474, 28, LV_TEXT_ALIGN_CENTER);
+    dtc_reason_ = text(g, pg, "", &brvd_bold_14, &st_muted_, 294, 184, 474, 16, LV_TEXT_ALIGN_CENTER);
+    health_buttons_[3] = button(g, 294, 298, 56, 48, "<", &brvd_bold_22, pg);
+    dtc_range_ = text(g, pg, "", &brvd_bold_14, &st_muted_, 358, 314, 150, 16, LV_TEXT_ALIGN_CENTER);
+    health_buttons_[4] = button(g, 516, 298, 56, 48, ">", &brvd_bold_22, pg);
+    for (int a = 3; a <= 4; ++a) {
+        health_context_[static_cast<std::size_t>(a)] = {this, a};
+        lv_obj_add_event_cb(health_buttons_[static_cast<std::size_t>(a)], health_event, LV_EVENT_CLICKED,
+                            &health_context_[static_cast<std::size_t>(a)]);
+    }
+}
+
+void View::build_health_ready(lv_obj_t* g) {
+    constexpr int pg = 3;
+    card(g, 16, 56, 768, 304);
+    text(g, pg, "READINESS (MODE 01, READ ONLY)", &brvd_bold_14, &st_muted_, 30, 66, 270, 16);
+    ready_summary_ = text(g, pg, "--", &brvd_bold_14, &st_accent_, 310, 66, 160, 16);
+    text(g, pg, "SINCE CLEAR", &brvd_bold_14, &st_muted_, 500, 66, 120, 16, LV_TEXT_ALIGN_RIGHT);
+    text(g, pg, "THIS CYCLE", &brvd_bold_14, &st_muted_, 640, 66, 130, 16, LV_TEXT_ALIGN_RIGHT);
     for (std::size_t i = 0; i < kMonitorCount; ++i) {
-        const int y = 76 + static_cast<int>(i) * 25;
-        box(p, 292, y - 3, 478, 1, &st_line_);
-        text(p, pg, monitor_name(static_cast<Monitor>(i)), &brvd_bold_14, &st_txt_, 292, y + 2, 280, 18);
-        ready_since_[i] = text(p, pg, "--", &brvd_bold_14, &st_muted_, 586, y + 2, 96, 18);
-        ready_cycle_[i] = text(p, pg, "--", &brvd_bold_14, &st_muted_, 690, y + 2, 88, 18);
+        const int y = 90 + static_cast<int>(i) * 24;
+        box(g, 30, y - 3, 740, 1, &st_line_);
+        text(g, pg, monitor_name(static_cast<Monitor>(i)), &brvd_bold_14, &st_txt_, 30, y + 2, 440, 18);
+        ready_since_[i] = text(g, pg, "--", &brvd_bold_14, &st_muted_, 500, y + 2, 120, 18, LV_TEXT_ALIGN_RIGHT);
+        ready_cycle_[i] = text(g, pg, "--", &brvd_bold_14, &st_muted_, 640, y + 2, 130, 18, LV_TEXT_ALIGN_RIGHT);
     }
+}
+
+void View::build_health_engine(lv_obj_t* g) {
+    constexpr int pg = 3;
+    warmups_ = metric(g, pg, 16, 56, 248, 144, "WARM-UPS SINCE CLR", "");
+    dist_clear_ = metric(g, pg, 276, 56, 248, 144, "DISTANCE SINCE CLR", "km");
+    dist_mil_ = metric(g, pg, 536, 56, 248, 144, "DISTANCE, MIL ON", "km");
+    fuel_system_ = metric(g, pg, 16, 212, 248, 144, "FUEL SYSTEM B1", "");
+    stft_ = metric(g, pg, 276, 212, 248, 144, "SHORT-TERM TRIM B1", "%");
+    ltft_ = metric(g, pg, 536, 212, 248, 144, "LONG-TERM TRIM B1", "%");
+}
+
+void View::set_health_tab(HealthTab tab) {
+    health_tab_ = tab;
+    for (std::size_t i = 0; i < health_group_.size(); ++i) {
+        if (i == static_cast<std::size_t>(tab)) lv_obj_remove_flag(health_group_[i], LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(health_group_[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    refresh_health();
+}
+void View::refresh_health() {
+    const auto& c = palette(theme_);
+    for (std::size_t i = 0; i < 3; ++i) segment(health_buttons_[i], i == static_cast<std::size_t>(health_tab_));
+    if (!have_model_) return;
+    const auto& m = model_;
+    const int listed = m.dtc_list_ok ? m.dtc_listed : 0;
+    const int per = static_cast<int>(kDtcPerPage);
+    const int pages = std::max(1, (listed + per - 1) / per);
+    dtc_page_ = std::clamp(dtc_page_, 0, pages - 1);
+    static const char* const kCategory[] = {"Powertrain", "Chassis", "Body", "Network"};
+    for (int i = 0; i < per; ++i) {
+        const int index = dtc_page_ * per + i;
+        const auto cell = static_cast<std::size_t>(i);
+        if (index < listed) {
+            const auto& code = m.dtc_codes[static_cast<std::size_t>(index)];
+            const char* kind = code[0] == 'P' ? kCategory[0] : code[0] == 'C' ? kCategory[1] : code[0] == 'B' ? kCategory[2] : kCategory[3];
+            set_text(dtc_code_[cell], code.data());
+            set_text(dtc_category_[cell], kind);
+            tone(dtc_code_[cell], Tone::Warn, true);
+        } else { set_text(dtc_code_[cell], ""); set_text(dtc_category_[cell], ""); }
+    }
+    for (auto* div : dtc_dividers_) {
+        if (!div) continue;
+        if (listed > 0) lv_obj_remove_flag(div, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(div, LV_OBJ_FLAG_HIDDEN);
+    }
+    set_text(dtc_status_, m.dtc_state.text.data());
+    tone(dtc_status_, m.dtc_state.tone, m.dtc_state.current);
+    if (!m.dtc_list_ok) {
+        set_text(dtc_message_, "CODE LIST UNAVAILABLE"); tone(dtc_message_, Tone::Warn, true);
+        set_text(dtc_reason_, m.dtc_reason);
+    } else if (listed == 0) {
+        set_text(dtc_message_, "NO STORED CODES"); tone(dtc_message_, Tone::Accent, true);
+        set_text(dtc_reason_, "The ECU reported no stored trouble codes (Mode 03)");
+    } else { set_text(dtc_message_, ""); set_text(dtc_reason_, ""); }
+    char range[24];
+    if (listed > 0) std::snprintf(range, sizeof range, "%d-%d OF %d", dtc_page_ * per + 1, std::min(listed, (dtc_page_ + 1) * per), listed);
+    else range[0] = '\0';
+    set_text(dtc_range_, range);
+    const bool states[] = {dtc_page_ > 0, dtc_page_ + 1 < pages};
+    for (int k = 0; k < 2; ++k) {
+        auto* button = health_buttons_[static_cast<std::size_t>(3 + k)];
+        if (states[k]) lv_obj_remove_state(button, LV_STATE_DISABLED); else lv_obj_add_state(button, LV_STATE_DISABLED);
+        lv_obj_set_style_text_color(lv_obj_get_child(button, 0), color(states[k] ? c.accent : c.muted), 0);
+    }
+    set_text(ready_summary_, m.ready_summary.text.data());
+    tone(ready_summary_, m.ready_summary.tone, m.ready_summary.current);
+}
+void View::health_action(int action) {
+    if (action >= 0 && action < 3) { set_health_tab(static_cast<HealthTab>(action)); return; }
+    if (action == 3) --dtc_page_; else if (action == 4) ++dtc_page_; else return;
+    refresh_health();
+}
+void View::health_event(lv_event_t* event) {
+    auto* context = static_cast<NavContext*>(lv_event_get_user_data(event));
+    context->view->health_action(context->index);
 }
 
 void View::build_settings(lv_obj_t* p) {
@@ -577,7 +694,7 @@ lv_obj_t* View::button(lv_obj_t* parent, int x, int y, int w, int h, const char*
     lv_obj_set_pos(label, 0, (h - 2 - lh) / 2); lv_obj_set_size(label, w - 2, lh);
     lv_obj_set_style_text_font(label, font, 0);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-    labels_.push_back({label, x + 1, y + kHeader + 1 + (h - 2 - lh) / 2, w - 2, lh, page});
+    labels_.push_back({label, x + 1, y + kHeader + 1 + (h - 2 - lh) / 2, w - 2, lh, page, build_group_});
     return object;
 }
 
@@ -737,12 +854,13 @@ void View::update(const Model& m) {
     refresh_journeys();
 
     apply_row(mil_, m.mil); apply_row(dtc_, m.dtc);
-    apply_row(warmups_, m.warmups); apply_row(dist_clear_, m.dist_since_clear); apply_row(fuel_system_, m.fuel_system);
-    apply_row(stft_, m.stft); apply_row(ltft_, m.ltft);
+    apply_metric(warmups_, m.warmups); apply_metric(dist_clear_, m.dist_since_clear); apply_metric(fuel_system_, m.fuel_system);
+    apply_metric(stft_, m.stft); apply_metric(ltft_, m.ltft); apply_metric(dist_mil_, m.dist_mil);
     for (std::size_t i = 0; i < kMonitorCount; ++i) {
         apply_row(ready_since_[i], m.ready_since_clear[i]); apply_row(ready_cycle_[i], m.ready_this_cycle[i]);
     }
     set_text(source_value_, m.source_badge);
+    refresh_health();
 }
 
 void View::nav_event(lv_event_t* event) {
@@ -803,6 +921,7 @@ bool View::bounds_ok() const {
         if (label.page == kAlertPage) { if (!(alerts_open_ && page_ == Page::Settings)) continue; }
         else if (label.page >= 0 && (label.page != static_cast<int>(page_) || (label.page == static_cast<int>(Page::Settings) && alerts_open_))) continue;
         const char* value = lv_label_get_text(label.object);
+        if (label.group >= 0 && label.page == static_cast<int>(Page::Health) && label.group != static_cast<int>(health_tab_)) continue;
         lv_point_t size{};
         lv_text_get_size(&size, value, lv_obj_get_style_text_font(label.object, LV_PART_MAIN), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
         if (size.x > label.w || size.y > label.h || label.x < 0 || label.y < 0 || label.x + label.w > 800 || label.y + label.h > 480) {

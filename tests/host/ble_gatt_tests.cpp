@@ -162,6 +162,10 @@ void respond_to_elm(uint16_t conn_handle, const std::string& cmd) {
             "18DAF11010144902015A5341\r18DAF110214D504C45303030\r18DAF1102230303030303031\r\r>");
         return;
     }
+    if (cmd == "03\r") {      // two stored codes, P0133 and P0301 (synthetic), single CAN frame
+        deliver_notify_chunks(conn_handle, 0x0012, "18DAF11006430201330301\r\r>");
+        return;
+    }
     deliver_notify_chunks(conn_handle, 0x0012, "?\r\r>");
 }
 
@@ -652,17 +656,20 @@ int main() {
             poller.step(true, elm_info);
             clock.advance(25);
         }
-        const std::vector<std::string> expected_discovery = {"0120\r", "0140\r", "0160\r", "0180\r", "0902\r"};
-        check(tx_log.size() > base + 5 &&
-              std::vector<std::string>(tx_log.begin() + base, tx_log.begin() + base + 5) == expected_discovery,
-              "G7-R16 discovery 0120..0180 then VIN follow the first core cycle");
+        const std::vector<std::string> expected_discovery = {"0120\r", "0140\r", "0160\r", "0180\r", "0902\r", "03\r"};
+        check(tx_log.size() > base + 6 &&
+              std::vector<std::string>(tx_log.begin() + base, tx_log.begin() + base + 6) == expected_discovery,
+              "G7-R16 discovery 0120..0180, VIN, then stored DTCs (03) follow the first core cycle");
         check(std::count(tx_log.begin() + base, tx_log.end(), "0902\r") == 1, "G7-R16 VIN read exactly once");
+        check(std::count(tx_log.begin() + base, tx_log.end(), "03\r") == 1, "G7-R16 Mode 03 read once inside the 60 s period");
+        check(std::count(tx_log.begin() + base, tx_log.end(), "04\r") == 0, "G7-R16 Mode 04 (clear) is never sent");
         check(std::count(tx_log.begin() + base, tx_log.end(), "0100\r") == 0, "G7-R16 no 0100 re-probe while online");
         bool all_allowed = true;
         for (std::size_t i = base; i < tx_log.size(); ++i) {
             const std::string& cmd = tx_log[i];
-            all_allowed = all_allowed && cmd.size() == 5 && cmd.back() == '\r' &&
-                          brvd::parse_request(std::string_view(cmd.data(), 4)).has_value();
+            all_allowed = all_allowed && cmd.back() == '\r' &&
+                          (cmd == "03\r" ? brvd::parse_request("03").has_value() :
+                           cmd.size() == 5 && brvd::parse_request(std::string_view(cmd.data(), 4)).has_value());
         }
         check(all_allowed, "G7-R16 every poller request is inside the read-only allowlist");
         check(std::count(tx_log.begin() + base, tx_log.end(), "0104\r") >= 1, "G7-R16 extended PID 0104 polled");
@@ -679,6 +686,9 @@ int main() {
         check(ext.vin.validity == brvd::Validity::Valid && std::string(ext.vin.text.data()) == "ZSAMPLE0000000001",
               "G7-R16 VIN (synthetic sample) read once through ISO-TP");
         const auto& load = ext.channels[static_cast<std::size_t>(brvd::Ch::EngineLoad)];
+        check(ext.dtc.validity == brvd::Validity::Valid && ext.dtc.report.reported == 2 && ext.dtc.report.count == 2 &&
+              std::string(ext.dtc.report.codes[0].data()) == "P0133" && std::string(ext.dtc.report.codes[1].data()) == "P0301",
+              "G7-R16 stored DTCs P0133 and P0301 decoded through the poller");
         check(load.validity == brvd::Validity::Valid && std::abs(load.value - 62.0 * 100.0 / 255.0) < 1e-6,
               "G7-R16 extended engine load decoded (0x3E)");
     }

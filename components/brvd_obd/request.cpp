@@ -14,6 +14,7 @@ std::optional<Request> parse_request(std::string_view text) noexcept {
     if (text.size() > 16) return std::nullopt;
     while (!text.empty() && space(text.front())) text.remove_prefix(1);
     while (!text.empty() && space(text.back())) text.remove_suffix(1);
+    if (text == "03") return Request{0x00, 0x03};   // stored DTCs, read only; no parameters, never Mode 04
     if (text.size() < 4 || text[0] != '0' || (text[1] != '1' && text[1] != '9')) return std::nullopt;
     const std::uint8_t mode = text[1] == '1' ? 0x01 : 0x09;
     std::size_t pos = 2;
@@ -27,6 +28,7 @@ std::optional<Request> parse_request(std::string_view text) noexcept {
     return std::nullopt;
 }
 std::string_view request_text(Request request) noexcept {
+    if (request.mode == 0x03) return request.pid == 0x00 ? std::string_view("03") : std::string_view();
     if (request.mode == 0x09) return request.pid == 0x02 ? std::string_view("0902") : std::string_view();
     if (request.mode != 0x01) return {};
     const auto* info = find_pid(request.pid);

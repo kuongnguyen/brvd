@@ -25,6 +25,14 @@ struct VinInfo {
     Validity validity{Validity::Unavailable};
     Status status{Status::NoResponse};
 };
+// Stored DTC list (Mode 03, read only). Never persisted. Anything but a fresh Valid read is not shown as a list.
+struct DtcInfo {
+    DtcReport report{};
+    Validity validity{Validity::Unavailable};
+    Status status{Status::NoResponse};
+    Millis timestamp{0};
+};
+constexpr Millis kDtcStaleMs = 120000;   // list is re-read about every 60 s
 struct Snapshot {
     Source source{Source::Simulated};
     Connection connection{Connection::Disconnected};
@@ -40,6 +48,7 @@ struct Snapshot {
     std::array<Validity, 5> support_validity{};
     ReadinessRaw readiness_since_clear{}, readiness_this_cycle{};
     VinInfo vin{};
+    DtcInfo dtc{};
 };
 class Telemetry {
 public:
@@ -49,6 +58,7 @@ public:
     void connection(Connection connection, Millis now) noexcept;
     Status apply(const Decoded& decoded, Millis now) noexcept;
     Status apply_vin(const Frame& frame, Millis now) noexcept;
+    Status apply_dtcs(const Frame& frame, Millis now) noexcept;
     void note(std::uint8_t pid, Status status, std::uint8_t mode = 0x01) noexcept;
     Snapshot snapshot(Millis now) const noexcept;
 private:

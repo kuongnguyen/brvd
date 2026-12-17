@@ -42,7 +42,12 @@ struct Model {
     bool live_trip_ok{false};
     const char* live_trip_state{"UNAVAILABLE"};        // why live_trip is not shown (state tag)
     // Health
-    Field mil, dtc, warmups, dist_since_clear, fuel_system, stft, ltft;
+    Field mil, dtc, warmups, dist_since_clear, fuel_system, stft, ltft, dist_mil;
+    Field dtc_state, ready_summary;                    // list status ("NO STORED CODES", "2 STORED", "NOT READ", ...), "7/9 DONE"
+    const char* dtc_reason{""};                       // one-line explanation when the list is not shown
+    std::array<std::array<char, 6>, kMaxDtc> dtc_codes{};
+    std::uint8_t dtc_listed{0}, dtc_reported{0};
+    bool dtc_list_ok{false};                           // fresh, valid Mode 03 read on a live link
     std::array<Field, kMonitorCount> ready_since_clear{}, ready_this_cycle{};
 };
 extern const char* const kVehicleRowNames[kVehicleRows];

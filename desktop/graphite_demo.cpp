@@ -41,7 +41,7 @@ struct Demo {
         view.update(gfx::present(scene.snapshot, scene.trip));
         view.refresh_journeys();
         char title[160];
-        std::snprintf(title, sizeof title, "BRVD Graphite demo / %s / %s | 1-5 page, D L theme, N X S state, E empty history, V live, C capture, Esc",
+        std::snprintf(title, sizeof title, "BRVD Graphite demo / %s / %s | 1-5 page, D L theme, N X S state, K stored codes, E empty history, V live, C capture, Esc",
                       live ? "LIVE badges" : "SIMULATED", empty ? "no saved trips" : "SAMPLE saved trips");
         host.title(title);
         host.render();
@@ -82,6 +82,22 @@ int main(int argc, char** argv) try {
             demo.set_state(desktop::SceneKind::Disconnected, true, false); demo.shot((std::string("disconnected-") + t).c_str());
             demo.set_state(desktop::SceneKind::Normal, false, true);   demo.shot((std::string("empty-") + t).c_str());
         }
+        demo.view.set_page(gfx::Page::Health);
+        for (auto theme : {gfx::Theme::Dark, gfx::Theme::Light}) {
+            demo.view.set_theme(theme);
+            const std::string t = theme == gfx::Theme::Dark ? "dark" : "light";
+            demo.view.set_health_tab(gfx::View::HealthTab::Codes);
+            demo.set_state(desktop::SceneKind::Codes, true, false);        demo.shot(("health-codes-" + t).c_str());
+            demo.host.render(); lv_obj_send_event(demo.view.health_button(4), LV_EVENT_CLICKED, nullptr);
+            demo.shot(("health-codes-page2-" + t).c_str());
+            demo.set_state(desktop::SceneKind::Normal, false, false);      demo.shot(("health-nocodes-" + t).c_str());
+            demo.set_state(desktop::SceneKind::Faults, true, false);       demo.shot(("health-nodata-" + t).c_str());
+            demo.set_state(desktop::SceneKind::Disconnected, true, false); demo.shot(("health-disconnected-" + t).c_str());
+            demo.set_state(desktop::SceneKind::Codes, true, false);
+            demo.view.set_health_tab(gfx::View::HealthTab::Ready);         demo.shot(("health-ready-" + t).c_str());
+            demo.view.set_health_tab(gfx::View::HealthTab::Engine);        demo.shot(("health-engine-" + t).c_str());
+            demo.view.set_health_tab(gfx::View::HealthTab::Codes);
+        }
         std::cout << "GRAPHITE_JOURNEYS_SHOTS_OK bounds_ok objects=" << demo.view.object_count() << '\n';
         return 0;
     }
@@ -91,6 +107,7 @@ int main(int argc, char** argv) try {
         case 'd': demo.view.set_theme(gfx::Theme::Dark); break;
         case 'l': demo.view.set_theme(gfx::Theme::Light); break;
         case 'n': demo.kind = desktop::SceneKind::Normal; break;
+        case 'k': demo.kind = desktop::SceneKind::Codes; demo.live = true; break;
         case 'x': demo.kind = desktop::SceneKind::Disconnected; break;
         case 's': demo.kind = desktop::SceneKind::Stale; break;
         case 'e': demo.empty = !demo.empty; demo.fill_history(); demo.view.set_history(&demo.history); break;

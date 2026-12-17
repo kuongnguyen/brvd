@@ -43,7 +43,7 @@ void fuel_system_text(Field& field, double code) noexcept {
     case 2: put(field, "CLOSED LOOP"); break;
     case 4: put(field, "OPEN (LOAD)"); break;
     case 8: put(field, "OPEN (FAULT)"); break;
-    case 16: put(field, "CLOSED (FAULT)"); break;
+    case 16: put(field, "CLSD (FAULT)"); break;
     default: std::snprintf(field.text.data(), field.text.size(), "CODE %d", static_cast<int>(code)); break;
     }
 }
@@ -170,8 +170,43 @@ Model present(const Snapshot& snapshot, const TripSummary& trip) noexcept {
     if (m.fuel_system.current) fuel_system_text(m.fuel_system, ch(snapshot, Ch::FuelSystem1).value);
     from_signal(m.stft, ch(snapshot, Ch::StftB1), c, 1);
     from_signal(m.ltft, ch(snapshot, Ch::LtftB1), c, 1);
+    from_signal(m.dist_mil, ch(snapshot, Ch::DistanceMilOn), c, 0, true);
     readiness(m.ready_since_clear, snapshot.readiness_since_clear, c);
     readiness(m.ready_this_cycle, snapshot.readiness_this_cycle, c);
+
+    // Stored DTC list (Mode 03). Only a fresh Valid read on a connected link is shown as a list.
+    {
+        const auto& d = snapshot.dtc;
+        m.dtc_list_ok = c && d.validity == Validity::Valid;
+        if (m.dtc_list_ok) {
+            m.dtc_listed = d.report.count; m.dtc_reported = d.report.reported; m.dtc_codes = d.report.codes;
+            char buf[48];
+            const Field& count = m.dtc;
+            const bool mismatch = d.report.count != d.report.reported ||
+                                  (count.current && static_cast<unsigned>(std::lround(ch(snapshot, Ch::DtcCount).value)) != d.report.reported);
+            if (d.report.count == 0 && !mismatch) std::snprintf(buf, sizeof buf, "NO STORED CODES");
+            else if (!mismatch) std::snprintf(buf, sizeof buf, "%u STORED", static_cast<unsigned>(d.report.count));
+            else std::snprintf(buf, sizeof buf, "%u LISTED, COUNT %u", static_cast<unsigned>(d.report.count),
+                               static_cast<unsigned>(count.current ? std::lround(ch(snapshot, Ch::DtcCount).value) : d.report.reported));
+            m.dtc_state = Field{}; m.dtc_state.current = true; m.dtc_state.state = "VALID"; put(m.dtc_state, buf);
+            m.dtc_state.tone = d.report.count == 0 && !mismatch ? Tone::Accent : Tone::Warn;
+        } else if (!c) { absent(m.dtc_state, "DISCONNECTED"); m.dtc_reason = "No vehicle link"; }
+        else if (d.validity == Validity::Stale) { absent(m.dtc_state, "STALE", "STALE"); m.dtc_reason = "Last read is older than 2 min"; }
+        else if (d.validity == Validity::Invalid) { absent(m.dtc_state, "INVALID", "INVALID"); m.dtc_reason = "ECU reply was not valid"; }
+        else if (d.status == Status::NoData || d.status == Status::Unsupported) {
+            absent(m.dtc_state, "UNSUPPORTED", "NO DATA"); m.dtc_reason = "ECU did not answer Mode 03";
+        } else { absent(m.dtc_state, "UNAVAILABLE", "NOT READ"); m.dtc_reason = "Waiting for the first read"; }
+    }
+    {
+        const Readiness decoded = m.ready_since_clear[0].current ? decode_readiness(snapshot.readiness_since_clear.raw) : Readiness{};
+        if (decoded.valid) {
+            unsigned available = 0, complete = 0;
+            for (const auto& monitor : decoded.monitors) { available += monitor.available; complete += monitor.available && monitor.complete; }
+            char buf[24]; std::snprintf(buf, sizeof buf, "%u/%u DONE", complete, available);
+            m.ready_summary = Field{}; m.ready_summary.current = true; m.ready_summary.state = "VALID"; put(m.ready_summary, buf);
+            m.ready_summary.tone = complete == available ? Tone::Accent : Tone::Warn;
+        } else absent(m.ready_summary, c ? "UNAVAILABLE" : "DISCONNECTED");
+    }
     return m;
 }
 

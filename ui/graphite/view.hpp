@@ -57,6 +57,13 @@ public:
     lv_obj_t* bluetooth_button() const noexcept { return bluetooth_button_; }
     bool bounds_ok() const;          // visible text fits its box and does not overlap
     unsigned object_count() const;
+    // Health page: CODES (MIL + stored DTC list from Mode 03), READY (readiness table), ENGINE (since-clear values).
+    enum class HealthTab : std::uint8_t { Codes, Ready, Engine, Count };
+    static constexpr std::size_t kDtcPerPage = 6;
+    void set_health_tab(HealthTab tab);
+    HealthTab health_tab() const noexcept { return health_tab_; }
+    lv_obj_t* health_button(int action) const noexcept { return health_buttons_[static_cast<std::size_t>(action)]; }   // 0..2 tabs, 3 older, 4 newer
+    void refresh_health();
     // Journeys page. The history is owned by the host and must outlive the view; nullptr = no saved trips.
     // Selection is by trip id (0 = live trip). Call refresh_journeys() after the host changed the history.
     static constexpr int kJourneyOlder = 7, kJourneyNewer = 8, kJourneyLive = 9;   // action indices after the 7 slots
@@ -65,7 +72,7 @@ public:
     const Journeys& journeys() const noexcept { return journeys_; }
     lv_obj_t* journey_button(int action) const noexcept { return journey_buttons_[static_cast<std::size_t>(action)]; }
 private:
-    struct Label { lv_obj_t* object; int x, y, w, h; int page; };   // absolute coordinates; page -1 = always visible
+    struct Label { lv_obj_t* object; int x, y, w, h; int page; int group{-1}; };   // absolute coordinates; page -1 = always visible; group = sub-view of a page (-1 none)
     struct Metric { lv_obj_t* value; lv_obj_t* tag; lv_obj_t* bar{nullptr}; int bar_w{0}; };
     struct NavContext { View* view; int index; };
     lv_obj_t* text(lv_obj_t* parent, int page, const char* value, const lv_font_t* font, lv_style_t* color,
@@ -81,6 +88,9 @@ private:
     void build_vehicle(lv_obj_t* page);
     void build_journeys(lv_obj_t* page);
     void build_health(lv_obj_t* page);
+    void build_health_codes(lv_obj_t* group);
+    void build_health_ready(lv_obj_t* group);
+    void build_health_engine(lv_obj_t* group);
     void build_settings(lv_obj_t* page);
     void build_alerts(lv_obj_t* settings_page);
     void refresh_alerts();
@@ -101,7 +111,9 @@ private:
     static void brightness_event(lv_event_t* event);
     static void sleep_event(lv_event_t* event);
     static void journey_event(lv_event_t* event);
+    static void health_event(lv_event_t* event);
     void journey_action(int action);
+    void health_action(int action);
 
     lv_obj_t* screen_{nullptr};
     lv_obj_t* root_{nullptr};
@@ -161,7 +173,16 @@ private:
     int journey_off_{0};
     Journeys journeys_{};
     lv_obj_t *mil_{nullptr}, *dtc_{nullptr};
-    lv_obj_t *warmups_{nullptr}, *dist_clear_{nullptr}, *fuel_system_{nullptr}, *stft_{nullptr}, *ltft_{nullptr};
+    Metric warmups_{}, dist_clear_{}, fuel_system_{}, stft_{}, ltft_{}, dist_mil_{};
+    std::array<lv_obj_t*, 5> health_buttons_{};              // 3 tabs, DTC older, DTC newer
+    std::array<NavContext, 5> health_context_{};
+    std::array<lv_obj_t*, 3> health_group_{};
+    std::array<lv_obj_t*, kDtcPerPage> dtc_code_{}, dtc_category_{};
+    std::array<lv_obj_t*, 2> dtc_dividers_{};
+    lv_obj_t *dtc_status_{nullptr}, *dtc_message_{nullptr}, *dtc_reason_{nullptr}, *dtc_range_{nullptr}, *ready_summary_{nullptr};
+    HealthTab health_tab_{HealthTab::Codes};
+    int dtc_page_{0};
+    int build_group_{-1};
     std::array<lv_obj_t*, kMonitorCount> ready_since_{}, ready_cycle_{};
     lv_obj_t* source_value_{nullptr};
     lv_obj_t* storage_value_{nullptr};

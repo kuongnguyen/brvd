@@ -269,6 +269,7 @@ void overlay_demo(const Firmware& state, brvd::Snapshot& snapshot) {
     snapshot.readiness_since_clear = state.demo.readiness_since_clear;
     snapshot.readiness_this_cycle = state.demo.readiness_this_cycle;
     snapshot.vin = state.demo.vin;
+    snapshot.dtc = state.demo.dtc;
 }
 
 void update_view(Firmware& state) {

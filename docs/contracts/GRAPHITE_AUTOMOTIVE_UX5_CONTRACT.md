@@ -32,8 +32,9 @@ Avoid glyphs `·`, `×`, `●` unless verified in the font subset.
 
 Source of truth: `brvd/catalog.hpp` (`components/brvd_obd/catalog.cpp`).
 
-- **Allowlist** (`parse_request`): any catalog Mode 01 PID (42 PIDs incl. discovery `00/20/40/60/80`) and exactly
-  Mode 09 PID `02` (`0902`). All else (Mode 03/04/07/0A, other Mode 09, AT, 22xx) rejected.
+- **Allowlist** (`parse_request`): any catalog Mode 01 PID (42 PIDs incl. discovery `00/20/40/60/80`), read-only
+  Mode 03 (`03`, stored DTCs, owner-approved 2026-12-17), and exactly Mode 09 PID `02` (`0902`). All else
+  (Mode 04/07/0A, other Mode 09, AT, 22xx) rejected; Mode 04 clear is never sent.
   `SimulatedObdTransport` still accepts only the 7-entry `kAllowedPids`, so scenarios S01–S10 are unchanged.
 - **Scan evidence** (Car Scanner log, idle/stationary only, observed): protocol 7 (CAN 29-bit 500k); ECM `18DAF110`
   supports 36 PIDs; `0105/010F/0110/015E/012F` **not** supported (coolant = `0167`, IAT = `0168`); no odometer;
@@ -56,7 +57,7 @@ Source of truth: `brvd/catalog.hpp` (`components/brvd_obd/catalog.cpp`).
 | Drive | speed, RPM, coolant, throttle, ECU voltage, load, MAP, MAF, IAT, trims, trip (time/distance/fuel ESTIMATED) | core + `0104 010B 0166 0168 0106 0107`, derived |
 | My Vehicle | photo, profile, VIN (once), live rows, odometer = NOT AVAILABLE | channels, `0902` |
 | Journeys | live trip + up to 500 saved trips (numbered, not dated: time unverified), 7-slot km chart, selected-trip details | derived (`TripRecord`), `/logs/journeys.csv` |
-| Health | MIL, DTC count, readiness table (0101/0141), warm-ups, distance since clear, fuel system status, O2/trim; read-only | `0101 0141 0130 0131 01 03 …` |
+| Health | 3 tabs: CODES (MIL, DTC count, read-only Mode 03 stored DTC list), READY (0101/0141 table + summary), ENGINE (warm-ups, distance since clear, distance MIL on, fuel system, STFT/LTFT) | `03`, `0101 0141 0121 0130 0131 0103 0106 0107` |
 | Settings | theme (real), Bluetooth manager (moved here), Wi-Fi etc. locked NOT IMPLEMENTED; Time: Unverified, Storage: Not connected | — |
 
 States per widget: normal, disconnected, stale, timeout, unsupported (`NOT SUPPORTED`), empty.
@@ -72,9 +73,8 @@ no fuel level, range or price. Implemented in `brvd/derived.hpp`.
 
 ## 6. Out of scope / remaining future work
 
-- Mode 03 DTC list, transport-level `ATRV`, real-world fuel calibration vs pump (`FUEL (EST.)`), dated (calendar) Journeys
-  history (requires RTC / time verification), and Windows desktop CMake build of `brvd_graphite_tests` remain
-  outside UX5 acceptance.
+- Transport-level `ATRV`, real-world fuel calibration vs pump (`FUEL (EST.)`), and dated (calendar) Journeys
+  history (requires RTC / time verification) remain outside UX5 acceptance.
 - Raw Vgate logs contain BLE/ECU identifiers and must never be committed; test vectors use a synthetic `SAMPLE` VIN.
 
 ## 7. UI (implemented in `ui/graphite/`, UX5.3)
@@ -188,6 +188,19 @@ no fuel level, range or price. Implemented in `brvd/derived.hpp`.
   determinism,lifecycle}` pass (so the Windows `brvd_graphite_tests` target now builds), and `brvd_graphite_demo` (mouse =
   touch; `--shots <prefix>` for headless captures) renders Journeys Dark/Light for selected/older/live/stale/disconnected/empty
   with `bounds_ok`. Not observed: flash persistence, power-cut checkpoint, touch behaviour and readability on the device.
+- Health screen redesign & read-only Mode 03 DTC list (UX5.14, owner-approved 2026-12-17, branch `feature/ux5-journeys`):
+  Adds read-only `03` to `parse_request`/`request_text` (no parameters, never Mode 04), ISO-TP single/multi-frame `43`
+  parsing and `decode_dtcs()` (up to 16 SAE `P/C/B/U` codes, skipping `0000` padding), `Snapshot::dtc` with `kDtcStaleMs`
+  (120 s) ageing and disconnect wipe, and `LivePoller` scheduling (once after VIN, then every 60 s or after 15 s on count
+  mismatch with `0101`). Health page is reorganized into 3 top tabs (`CODES`, `READY`, `ENGINE`, 48 px targets, no scroll):
+  `CODES` shows MIL + code count + paginated stored DTC list (6/page, `<` `>`, category label) with explicit states
+  (`NO STORED CODES`, `NOT READ`, `NO DATA`, `STALE`, `DISCONNECTED`); `READY` shows the full 11-monitor table with
+  `X/Y DONE` summary; `ENGINE` shows 6 metric cards (`Warm-ups`, `Distance since clear`, `Distance MIL on`, `Fuel system`,
+  `STFT B1`, `LTFT B1`).
+  Evidence (2026-12-17, Windows MSYS2 g++ -std=c++17): host `ctest` 51/51 PASS (incl. `ux5_allowlist`, `ux5_dtc`,
+  `ux5_model_health`, `G7_ble_gatt`); Windows desktop emulator `UX5_{render,states,badges,navigation,alerts,determinism,
+  lifecycle}` PASS and `brvd_graphite_shots --shots` renders all Health + Journeys states Dark/Light with `bounds_ok`.
+  Not observed: ESP-IDF rebuild after UX5.14, live Honda BR-V Mode 03 reply and on-device touch/readability.
 - Observed 2026-12-16 (Linux, ESP-IDF v6.1.1, esp32p4): both profiles configure and **build** — Graphite
   `brvd.bin` 0x14B040 B (35 % of the 2 MB slot free), Drive Focus 0x14F0D0 B; emulator `render` still passes after the one
   format-cast fix in `view.cpp`. Not observed: boot, display, touch, BLE, timing, free internal heap, LVGL pool use

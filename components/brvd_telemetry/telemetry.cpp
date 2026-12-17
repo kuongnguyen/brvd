@@ -37,6 +37,8 @@ void Telemetry::connection(Connection state, Millis now) noexcept {
         snapshot_.readiness_this_cycle.validity = Validity::Unavailable;
         snapshot_.vin = VinInfo{};   // wipe the VIN from RAM on disconnect
         snapshot_.vin.status = Status::Disconnected;
+        snapshot_.dtc = DtcInfo{};   // never show a code list from a previous link
+        snapshot_.dtc.status = Status::Disconnected;
     }
 }
 Status Telemetry::apply(const Decoded& decoded, Millis now) noexcept {
@@ -86,9 +88,28 @@ Status Telemetry::apply_vin(const Frame& frame, Millis now) noexcept {
     snapshot_.last_status = Status::Ok;
     return Status::Ok;
 }
+Status Telemetry::apply_dtcs(const Frame& frame, Millis now) noexcept {
+    if (snapshot_.connection != Connection::Connected) return Status::Disconnected;
+    if (now < snapshot_.timestamp) return Status::InvalidResponse;
+    DtcInfo info;
+    if (!decode_dtcs(frame, info.report)) return Status::InvalidResponse;
+    info.validity = Validity::Valid; info.status = Status::Ok; info.timestamp = now;
+    snapshot_.dtc = info;
+    snapshot_.timestamp = now;
+    snapshot_.last_status = Status::Ok;
+    return Status::Ok;
+}
 void Telemetry::note(std::uint8_t pid, Status status, std::uint8_t mode) noexcept {
     snapshot_.last_status = status;
     const bool unavailable = unavailable_status(status);
+    if (mode == 0x03) {
+        if (status != Status::Timeout) {
+            snapshot_.dtc = DtcInfo{};
+            snapshot_.dtc.status = status;
+            snapshot_.dtc.validity = unavailable ? Validity::Unavailable : Validity::Invalid;
+        }
+        return;
+    }
     if (mode == 0x09) {
         if (pid == 0x02 && status != Status::Timeout) {
             snapshot_.vin = VinInfo{};
@@ -132,6 +153,10 @@ Snapshot Telemetry::snapshot(Millis now) const noexcept {
         copy.supported_validity = now < copy.supported_timestamp ? Validity::Invalid : Validity::Stale;
     age(copy.readiness_since_clear, now, stale_after(Tier::Slow));
     age(copy.readiness_this_cycle, now, stale_after(Tier::Slow));
+    if (copy.dtc.validity == Validity::Valid) {
+        if (now < copy.dtc.timestamp) copy.dtc.validity = Validity::Invalid;
+        else if (now - copy.dtc.timestamp >= kDtcStaleMs) copy.dtc.validity = Validity::Stale;
+    }
     return copy;
 }
 }
