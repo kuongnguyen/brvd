@@ -26,7 +26,8 @@ BRVD remains supplementary to the original instrument cluster.
 | P2.3 LCD/touch bring-up | ACCEPTED & CLOSED |
 | P2.4 RC1 firmware integration | ACCEPTED & CLOSED; checkpoint `p2.4-rc1-accepted` |
 | P2.5.3 RC2 Bluetooth Device Manager | VERIFIED ON P4 (live BLE discovery + simulated link UI); checkpoint on `feature/p2-hardware-bringup` |
-| P2.5.4 / P3 (real GATT, Vgate, OBD) | PENDING; not started, require owner authorization |
+| P2.6 BLE GATT, ELM327 `ATH1`, PID `0167` & Live Drive Focus | ACCEPTED ON P4 + HONDA BR-V (stationary live 5/5 `VALID`); branch `feature/p2-6-gatt-elm327` |
+| P2.7+ (auto-reconnect NVS, Trip, endurance) | PENDING; not started, require owner authorization |
 
 Historical records below retain their stage-time dispositions. The current
 roadmap and latest acceptance entry supersede earlier pending-status statements.
@@ -447,3 +448,67 @@ OBD/ECU communication remain unverified. Log startup banners in `drive_focus_mai
 and `ble_manager.cpp` still print `P2.5.3 RC1` (cosmetic only). Existing nonblocking
 hardware notices (Boya generic flash driver, LCD ID `FF FF FF`, 34.29 MHz pixel-clock
 compensation) remain unchanged.
+
+## P2.6 BLE GATT, ELM327 `ATH1`, PID `0167` & Live Drive Focus acceptance — 2026-12-16
+
+**P2.6 — ACCEPTED ON ESP32-P4 + HONDA BR-V (STATIONARY LIVE MODE `01`).**
+Branch `feature/p2-6-gatt-elm327` (`06174c8`..`d9cb902`) implements read-only BLE
+GATT client support for the Vgate iCar Pro v2.3 (`IOS-Vlink`, service `0x18F0`,
+RX Notify `0x2AF0` + CCCD `0x2902`, TX Write `0x2AF1`), fixed internal ELM327
+`ATH1` initialization (`ATZ`..`0100`..`ATDPN`), multi-ECU CAN header filtering
+(`HeaderMode::CanHeaders`, 29-bit `18DAF1xx` and 11-bit `7E8`–`7EF`), SAE J1979
+PID `0167` coolant decoding (`ECT1 = B - 40`, requiring `(A & 0x01) != 0`),
+`Source::Live` telemetry, `BleObdTransport` + `LivePoller`, and live Drive Focus
+rendering (`ui/drive_focus/view.cpp`, `main/drive_focus_main.cpp`). Contracts
+updated: `docs/contracts/P2_6_GATT_ELM327_CONTRACT.md`, `ELM327_PARSER_CONTRACT.md`,
+`OBD_REQUEST_ALLOWLIST.md`, `PID_DECODER_CONTRACT.md`, `TELEMETRY_CONTRACT.md`,
+and `VEHICLE_SAFETY_CONTRACT.md`.
+
+Safety and isolation preserved:
+- Strictly read-only: fixed internal ELM327 init sequence plus 7 allowlisted Mode
+  `01` PIDs (`0100`, `0105`, `010C`, `010D`, `0111`, `0142`, `0167`) enforced at
+  both `Application::request()` and `BleObdTransport::submit()`. No DTC clear
+  (`04`), ECU writes, or arbitrary AT console.
+- Hardware profile preserved in `build-p26a/sdkconfig`: `esp32p4`, revision
+  `301-399`, flash DIO/80 MHz/16 MB, PSRAM HEX/200 MHz, XIP disabled, custom
+  2 MiB `factory` partition (`config/partitions.p252.csv`).
+- Drive Focus preserves the 46-object LVGL layout (`SIMULATED` on boot and in
+  `Use simulator` mode; updates existing badges in place to `LIVE OBD` / `OBD LIVE`
+  / `LIVE CONNECTED` / `AUXILIARY LIVE OBD / TRIP NOT IMPLEMENTED`).
+
+Observed verification evidence:
+- **Host C++17 tests (2026-12-16, commit `d9cb902`):** **29/29 PASS** (`0.17s`,
+  zero compiler warnings), including `G6_ble_registry`, `G7_ble_gatt`
+  (`G7-R01`..`G7-R12`: Honda BR-V 29-bit CAN 3-ECU `0100`, `0167` auto-selection,
+  10s `ATSP0` `0100` search timeout, read-only allowlist rejection, `NO DATA`
+  2000 ms IG-OFF backoff, ECU recovery, BLE disconnect to `Unavailable`, and
+  `Use simulator` isolation), `can_headers`, `decoder` (`0167` vectors),
+  `validity` (`Source::Live` + `0167`), and all historical `S01`–`S10` +
+  `determinism` signatures unchanged. `ui/drive_focus/presenter.cpp` compiled
+  cleanly under `-std=c++17 -Wall -Wextra -Werror`.
+- **ESP32-P4 build & bench capture (`build-p26a`, ESP-IDF 6.1.1, `COM6`):**
+  Clean RISC-V build (`brvd.bin` ~36% free in 2 MiB `factory` partition); 361 s
+  bench run (`touches=28/28`) verified `BLE_DISCOVERY PASS`, 3 consecutive live
+  GATT connect + MTU 256 exchange + `0x18F0` lookup + clean terminate cycles
+  (`reason=534`) with steady heap (`heap_I=332092`, `heap_E=31245976`,
+  `lvgl_free=105132`, `objects=47`) and zero panics or resets.
+- **Physical Honda BR-V stationary live test (2026-12-16, commit `d9cb902`,
+  owner-captured screen photo):** Connected to Vgate iCar Pro v2.3 (`IOS-Vlink`,
+  `D2:E0:2F:8D:56:06`, `BLE_ADDR_RANDOM`). Extending `0100\r` timeout from
+  `3500 ms` to `10000 ms` (`c26f8f8`) resolved first-pass `ATSP0` search timeout
+  (`ERR: Timeout ELM step 7`). Drive Focus displayed `LIVE OBD`, `OBD LIVE`,
+  `LIVE CONNECTED`, `AUXILIARY LIVE OBD / TRIP NOT IMPLEMENTED`, and all 5/5
+  gauges `VALID` simultaneously: `ENGINE = 749 RPM`, `SPEED = 0 km/h`,
+  `COOLANT = 86 °C` (auto-selected PID `0167` from ECM `18DAF110`),
+  `THROTTLE = 15 %`, `ECU VOLTAGE = 14.4 V`; `TRIP = -- / NOT IMPLEMENTED`.
+
+Limitations and remaining unverified items:
+- Physical IG-OFF / Vgate unplug live disconnect transition (`--` /
+  `LIVE DISCONNECTED` within `<= 3s`) is verified in host test `G7-R12` but not
+  yet captured on the vehicle.
+- Windows SDL2 desktop regression (`P253_device_manager`, `ui_tests`) was not
+  re-run after P2.6B (46-object layout and `SIMULATED` markers are preserved by
+  construction and host checks).
+- Long-duration road endurance, NVS auto-reconnect, and Trip distance remain
+  out of scope for P2.6 (deferred to P2.7+ with owner authorization). BRVD
+  remains strictly supplementary to the vehicle's original instrument cluster.
