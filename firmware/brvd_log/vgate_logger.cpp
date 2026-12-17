@@ -82,11 +82,12 @@ std::size_t strip_ansi(const char* src, std::size_t src_len, char* dst, std::siz
     return out;
 }
 
-// Keep Vgate BLE, ELM327, Live OBD, and storage logs; skip simulated playback spam.
+// Keep Vgate BLE, ELM327, Live OBD, and storage logs; skip simulated playback and idle SIM heartbeat spam.
 bool should_record_line(const char* line) {
     if (!line || !*line) return false;
     if (std::strstr(line, "SIM S")) return false;
     if (std::strstr(line, "Timing_us ")) return false;
+    if (std::strstr(line, "Heartbeat ") && std::strstr(line, "mode=SIM")) return false;
     if (std::strstr(line, "BRVD_BLE") || std::strstr(line, "BRVD_LOG") ||
         std::strstr(line, "brvd_ux5") || std::strstr(line, "NimBLE")) {
         return true;
@@ -288,7 +289,7 @@ void writer_task(void*) {
                     }
                 }
                 const std::int64_t now_ms = esp_timer_get_time() / 1000;
-                if (dirty && g_file && (now_ms - last_flush_ms >= 3000)) {
+                if (dirty && g_file && (now_ms - last_flush_ms >= 15000)) {
                     std::fflush(g_file);
                     last_flush_ms = now_ms;
                     dirty = false;

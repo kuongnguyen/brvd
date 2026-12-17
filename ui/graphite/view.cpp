@@ -86,6 +86,7 @@ View::View(lv_obj_t* screen) : screen_(screen) {
     lv_style_set_bg_opa(&st_dot_, LV_OPA_COVER); lv_style_set_radius(&st_dot_, LV_RADIUS_CIRCLE);
     lv_style_set_bg_opa(&st_button_, LV_OPA_COVER); lv_style_set_radius(&st_button_, 8); lv_style_set_border_width(&st_button_, 1);
 
+    lv_obj_add_style(screen_, &st_bg_, 0);
     root_ = lv_obj_create(screen_);
     lv_obj_remove_style_all(root_);
     lv_obj_set_pos(root_, 0, 0); lv_obj_set_size(root_, 800, 480);
