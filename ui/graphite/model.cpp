@@ -142,6 +142,9 @@ Model present(const Snapshot& snapshot, const TripSummary& trip) noexcept {
     from_signal(m.vehicle_rows[7], throttle, c, 0);
 
     // Journeys (this boot only; no storage, time unverified)
+    m.live_trip = make_record(0, trip);
+    m.live_trip_ok = c && m.speed.current;
+    m.live_trip_state = !c ? "DISCONNECTED" : state_of(speed, c, is_current(speed, c));
     m.distance = m.trip_km; m.journey_time = m.drive_time;
     if (c && trip.moving_s >= 10.0) {
         m.avg_speed = Field{}; m.avg_speed.current = true; m.avg_speed.state = "VALID";
@@ -170,5 +173,109 @@ Model present(const Snapshot& snapshot, const TripSummary& trip) noexcept {
     readiness(m.ready_since_clear, snapshot.readiness_since_clear, c);
     readiness(m.ready_this_cycle, snapshot.readiness_this_cycle, c);
     return m;
+}
+
+const char* const kJourneyRowNames[kJourneyRows] = {"Avg / max speed", "Moving / idle", "Fuel used (EST.)",
+                                                    "Avg fuel (EST.)", "Peak RPM / temp"};
+const char* const kJourneyRowUnits[kJourneyRows] = {"km/h", "", "L", "L/100km", "rpm/\xC2\xB0" "C"};
+
+namespace {
+void fill(Field& field, const char* value) noexcept {
+    field = Field{}; field.current = true; field.state = "VALID"; put(field, value);
+}
+void short_duration(unsigned seconds, char* out, std::size_t size) noexcept {
+    if (seconds >= 3600) std::snprintf(out, size, "%uh%02um", seconds / 3600, seconds / 60 % 60);
+    else std::snprintf(out, size, "%um", seconds / 60);
+}
+struct Entry { bool live; std::uint32_t id; const TripRecord* record; };
+}
+
+Journeys present_journeys(const JourneyHistory* history, const Model& live, std::uint32_t selected_id, int& offset) noexcept {
+    Journeys j;
+    const std::size_t saved = history ? history->size() : 0;
+    auto find = [&](std::uint32_t id) -> const TripRecord* { return history ? history->find(id) : nullptr; };
+    const bool live_ok = live.live_trip_ok;
+    const char* absent_state = std::strcmp(live.live_trip_state, "UNAVAILABLE") == 0 ? "UNAVAILABLE" : live.live_trip_state;
+    j.history_empty = saved == 0;
+    if (selected_id != 0 && !find(selected_id)) selected_id = 0;
+    j.live_selected = selected_id == 0;
+
+    const std::size_t total = saved + 1;                    // saved trips + the live slot (last)
+    const int max_offset = static_cast<int>(total > kJourneySlots ? total - kJourneySlots : 0);
+    offset = std::clamp(offset, 0, max_offset);
+    const std::size_t end = total - static_cast<std::size_t>(offset);
+    const std::size_t start = end > kJourneySlots ? end - kJourneySlots : 0;
+    j.can_older = start > 0;
+    j.can_newer = offset > 0;
+
+    auto entry_at = [&](std::size_t index) {
+        return index < saved ? Entry{false, history->at(index).id, &history->at(index)} : Entry{true, 0, &live.live_trip};
+    };
+    double peak_km = 1.0;
+    for (std::size_t i = start; i < end; ++i) {
+        const auto e = entry_at(i);
+        if (!e.live || live_ok) peak_km = std::max(peak_km, e.record->distance_km());
+    }
+    const std::size_t shown = end - start;
+    for (std::size_t i = 0; i < shown; ++i) {
+        const auto e = entry_at(start + i);
+        auto& bar = j.bars[kJourneySlots - shown + i];               // newest on the right edge
+        bar.present = true; bar.live = e.live; bar.id = e.id; bar.selected = e.id == selected_id;
+        if (e.live) std::snprintf(bar.label.data(), bar.label.size(), "LIVE");
+        else std::snprintf(bar.label.data(), bar.label.size(), "#%lu", static_cast<unsigned long>(e.id));
+        if (!e.live || live_ok) {
+            std::snprintf(bar.value.data(), bar.value.size(), "%.1f", e.record->distance_km());
+            bar.ratio = static_cast<int>(std::lround(e.record->distance_km() / peak_km * 10000.0));
+        } else {
+            std::snprintf(bar.value.data(), bar.value.size(), "--");
+        }
+    }
+    {
+        const auto first = entry_at(start), last = entry_at(end - 1);
+        char a[12], b[12];
+        if (first.live) std::snprintf(a, sizeof a, "LIVE"); else std::snprintf(a, sizeof a, "#%lu", static_cast<unsigned long>(first.id));
+        if (last.live) std::snprintf(b, sizeof b, "LIVE"); else std::snprintf(b, sizeof b, "#%lu", static_cast<unsigned long>(last.id));
+        if (start + 1 == end) std::snprintf(j.range.data(), j.range.size(), "%s", b);
+        else std::snprintf(j.range.data(), j.range.size(), "%s - %s", a, b);
+    }
+    if (j.history_empty) std::snprintf(j.summary.data(), j.summary.size(), "NO SAVED TRIPS");
+    else std::snprintf(j.summary.data(), j.summary.size(), "%u trips, %.0f km",
+                       static_cast<unsigned>(saved), history->total_km());
+
+    const bool live_sel = j.live_selected;
+    const TripRecord* record = live_sel ? &live.live_trip : find(selected_id);
+    const bool have = !live_sel || live_ok;
+    if (live_sel) std::snprintf(j.title.data(), j.title.size(), "THIS TRIP");
+    else std::snprintf(j.title.data(), j.title.size(), "TRIP #%lu", static_cast<unsigned long>(selected_id));
+    std::snprintf(j.status.data(), j.status.size(), "%s", !live_sel ? "SAVED" : live_ok ? "RECORDING" :
+                  std::strcmp(absent_state, "UNAVAILABLE") == 0 ? "NO DATA" : absent_state);
+    j.status_tone = !live_sel ? Tone::Muted : live_ok ? Tone::Accent : Tone::Warn;
+
+    if (!have) {
+        for (auto* f : {&j.distance, &j.drive_time, &j.avg_fuel}) absent(*f, absent_state);
+        for (auto& f : j.rows) absent(f, absent_state);
+        return j;
+    }
+    char buf[24], a[12], b[12];
+    std::snprintf(buf, sizeof buf, "%.1f", record->distance_km()); fill(j.distance, buf);
+    format_duration(record->engine_s, j.drive_time.text); j.drive_time.current = true; j.drive_time.state = "VALID";
+    double value = 0;
+    if (record->avg_l100(value)) { std::snprintf(buf, sizeof buf, "%.1f", value); fill(j.avg_fuel, buf); }
+    else absent(j.avg_fuel, "UNAVAILABLE");
+
+    const long max_speed = std::lround(record->max_speed_kmh());
+    if (record->avg_speed(value)) std::snprintf(buf, sizeof buf, "%ld / %ld", std::lround(value), max_speed);
+    else std::snprintf(buf, sizeof buf, "-- / %ld", max_speed);
+    fill(j.rows[0], buf);
+    short_duration(record->moving_s, a, sizeof a); short_duration(record->idle_s(), b, sizeof b);
+    std::snprintf(buf, sizeof buf, "%s / %s", a, b); fill(j.rows[1], buf);
+    if (record->has_fuel()) { std::snprintf(buf, sizeof buf, "%.2f", record->fuel_l()); fill(j.rows[2], buf); }
+    else absent(j.rows[2], "UNAVAILABLE");
+    if (record->avg_l100(value)) { std::snprintf(buf, sizeof buf, "%.1f", value); fill(j.rows[3], buf); }
+    else absent(j.rows[3], "UNAVAILABLE");
+    if (record->has_coolant()) std::snprintf(buf, sizeof buf, "%lu / %ld", static_cast<unsigned long>(record->max_rpm), static_cast<long>(record->peak_coolant_c));
+    else std::snprintf(buf, sizeof buf, "%lu / --", static_cast<unsigned long>(record->max_rpm));
+    fill(j.rows[4], buf);
+    return j;
 }
 }

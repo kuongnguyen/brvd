@@ -11,6 +11,7 @@
 #include "view.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cinttypes>
 #include <new>
 #include "esp_app_desc.h"
@@ -67,6 +68,13 @@ struct Firmware {
     std::uint32_t last_activity_ms{};
     bool screen_sleeping{};
     bool swallow_touch_until_release{};
+    // Journeys (UX5.13): saved-trip history in PSRAM, persisted to /logs/journeys.csv.
+    brvd::JourneyHistory* history{};
+    bool journeys_ready{};                     // history loaded (or storage unavailable at boot is retried)
+    std::uint32_t last_journey_try{}, last_pending_try{}, last_checkpoint{}, trip_id{}, offline_since{};
+    bool offline_timing{};
+    std::array<brvd::TripRecord, 8> pending{};  // records the storage refused (USB PC mode); retried every 5 s
+    std::size_t pending_count{};
 };
 
 std::uint32_t ticks() { return static_cast<std::uint32_t>(esp_timer_get_time() / 1000); }
@@ -297,6 +305,96 @@ void update_live_view(Firmware& state, std::uint32_t now, bool log_now) {
     }
 }
 
+// ---- Journeys (UX5.13) -------------------------------------------------------------------------------------------
+// One trip = a LIVE session. It ends when the ECU has been offline for kTripGapMs, on the switch to SIMULATED, or
+// never if the history could not be loaded yet (so nothing is saved under a wrong id). Only meaningful trips
+// (>= 0.2 km or >= 60 s engine time) are kept. A checkpoint line is appended every kCheckpointMs so a power cut
+// loses at most 5 minutes; the next boot replaces it by the final line of the same id.
+constexpr std::uint32_t kTripGapMs = 180000, kCheckpointMs = 300000, kJourneyRetryMs = 5000;
+
+bool journey_write(const brvd::TripRecord& record) {
+    char line[brvd::kLineMax];
+    const auto length = brvd::format_record(record, line, sizeof line);
+    return length > 0 && brvd::log::journeys_append(line, static_cast<unsigned>(length));
+}
+void journey_persist(Firmware& state, const brvd::TripRecord& record) {
+    if (journey_write(record)) return;
+    if (state.pending_count == state.pending.size()) {
+        std::copy(state.pending.begin() + 1, state.pending.end(), state.pending.begin());
+        --state.pending_count;
+    }
+    state.pending[state.pending_count++] = record;
+    ESP_LOGW(kTag, "Journey id=%" PRIu32 " queued (storage busy)", record.id);
+}
+bool journeys_load_all(Firmware& state) {
+    struct Context { Firmware* state; unsigned parsed; } context{&state, 0};
+    const int lines = brvd::log::journeys_load([](void* user, const char* line) {
+        auto* ctx = static_cast<Context*>(user);
+        brvd::TripRecord record;
+        if (brvd::parse_record(line, record) && ctx->state->history->upsert(record)) ++ctx->parsed;
+    }, &context);
+    if (lines < 0) return false;
+    state.journeys_ready = true;
+    ESP_LOGI(kTag, "Journeys loaded trips=%zu lines=%d", state.history->size(), lines);
+    if (lines > static_cast<int>(state.history->size()) * 2 + 50) {     // many checkpoint lines: compact the file
+        const std::size_t count = state.history->size();
+        auto* buffer = static_cast<char*>(heap_caps_malloc(count * brvd::kLineMax + 1, kExternal));
+        if (buffer) {
+            std::size_t used = 0;
+            for (std::size_t i = 0; i < count; ++i) used += brvd::format_record(state.history->at(i), buffer + used, brvd::kLineMax);
+            const bool ok = brvd::log::journeys_rewrite(buffer, static_cast<unsigned>(used));
+            ESP_LOGI(kTag, "Journeys compacted trips=%zu ok=%d", count, ok ? 1 : 0);
+            heap_caps_free(buffer);
+        }
+    }
+    state.view->refresh_journeys();
+    return true;
+}
+void journey_end_trip(Firmware& state) {
+    if (state.live_mode) {
+        if (!state.journeys_ready) return;                          // keep accumulating until the history is known
+        const auto id = state.trip_id ? state.trip_id : state.history->next_id();
+        const auto record = brvd::make_record(id, state.trip.summary());
+        if (brvd::record_qualifies(record) && state.history->upsert(record)) {
+            journey_persist(state, record);
+            ESP_LOGI(kTag, "Journey saved id=%" PRIu32 " km=%.1f engine_s=%" PRIu32, record.id,
+                     record.distance_km(), record.engine_s);
+        }
+    }
+    state.trip_id = 0;
+    state.offline_timing = false;
+    state.trip.reset();
+    state.view->refresh_journeys();
+}
+void journey_tick(Firmware& state, std::uint32_t now) {
+    if (!state.journeys_ready) {
+        if (now - state.last_journey_try < kJourneyRetryMs) return;
+        state.last_journey_try = now;
+        if (!journeys_load_all(state)) return;                      // e.g. a PC owns the USB drive: try again later
+    }
+    if (state.pending_count > 0 && now - state.last_pending_try >= kJourneyRetryMs) {
+        state.last_pending_try = now;
+        while (state.pending_count > 0 && journey_write(state.pending[0])) {
+            std::copy(state.pending.begin() + 1, state.pending.begin() + state.pending_count, state.pending.begin());
+            --state.pending_count;
+        }
+    }
+    if (!state.live_mode) return;
+    if (state.poller.ecu_online()) {
+        state.offline_timing = false;
+        if (now - state.last_checkpoint >= kCheckpointMs) {
+            state.last_checkpoint = now;
+            if (!state.trip_id) state.trip_id = state.history->next_id();
+            const auto record = brvd::make_record(state.trip_id, state.trip.summary());
+            if (brvd::record_qualifies(record)) journey_persist(state, record);   // file only; history gets the final record
+        }
+    } else if (!state.offline_timing) {
+        state.offline_timing = true; state.offline_since = now;
+    } else if (now - state.offline_since >= kTripGapMs) {
+        journey_end_trip(state);
+    }
+}
+
 void heartbeat(Firmware& state) {
     lv_mem_monitor_t memory{};
     lv_mem_monitor(&memory);
@@ -342,6 +440,13 @@ extern "C" void app_main() {
     state->view = new (std::nothrow) brvd::gfx::View(state->main_screen);
     ESP_ERROR_CHECK(state->view ? ESP_OK : ESP_ERR_NO_MEM);
     state->view->set_storage_text(brvd::log::state_label());
+    {
+        void* memory = heap_caps_calloc(1, sizeof(brvd::JourneyHistory), kExternal);
+        ESP_ERROR_CHECK(memory ? ESP_OK : ESP_ERR_NO_MEM);
+        state->history = new (memory) brvd::JourneyHistory;
+        state->view->set_history(state->history);
+        (void)journeys_load_all(*state);
+    }
     state->view->set_alerts(load_alerts());
     state->view->on_alerts_changed([](void* context, const brvd::gfx::AlertConfig&) {
         auto* firmware = static_cast<Firmware*>(context);
@@ -407,6 +512,7 @@ extern "C" void app_main() {
         const bool poll_changed = state->poller.step(link_ready, elm_info);
 
         if (sim_selected && state->live_mode) {
+            journey_end_trip(*state);          // save the LIVE trip before leaving LIVE mode
             state->live_mode = false;
             state->trip.reset();
             update_view(*state);
@@ -414,6 +520,7 @@ extern "C" void app_main() {
         } else if (link_ready && !state->live_mode) {
             state->live_mode = true;
             state->trip.reset();              // new live session: trip starts from this link
+            state->trip_id = 0;
             update_live_view(*state, now, true);
             state->last_live_render = now;
         }
@@ -456,6 +563,7 @@ extern "C" void app_main() {
             state->sleep_dirty = false;
             save_sleep_minutes(state->sleep_minutes);
         }
+        journey_tick(*state, now);
         if (now - state->last_heartbeat >= 5000) {
             state->view->set_storage_text(brvd::log::state_label());
             heartbeat(*state);

@@ -55,7 +55,7 @@ Source of truth: `brvd/catalog.hpp` (`components/brvd_obd/catalog.cpp`).
 | --- | --- | --- |
 | Drive | speed, RPM, coolant, throttle, ECU voltage, load, MAP, MAF, IAT, trims, trip (time/distance/fuel ESTIMATED) | core + `0104 010B 0166 0168 0106 0107`, derived |
 | My Vehicle | photo, profile, VIN (once), live rows, odometer = NOT AVAILABLE | channels, `0902` |
-| Journeys | current trip only (one boot = one trip, monotonic time); history/7-day chart = empty state (no storage, time unverified) | derived |
+| Journeys | live trip + up to 500 saved trips (numbered, not dated: time unverified), 7-slot km chart, selected-trip details | derived (`TripRecord`), `/logs/journeys.csv` |
 | Health | MIL, DTC count, readiness table (0101/0141), warm-ups, distance since clear, fuel system status, O2/trim; read-only | `0101 0141 0130 0131 01 03 …` |
 | Settings | theme (real), Bluetooth manager (moved here), Wi-Fi etc. locked NOT IMPLEMENTED; Time: Unverified, Storage: Not connected | — |
 
@@ -72,8 +72,8 @@ no fuel level, range or price. Implemented in `brvd/derived.hpp`.
 
 ## 6. Out of scope / remaining future work
 
-- Mode 03 DTC list, transport-level `ATRV`, real-world fuel calibration vs pump (`FUEL (EST.)`), persistent 7-day
-  Journeys history (requires RTC / time verification), and Windows desktop CMake build of `brvd_graphite_tests` remain
+- Mode 03 DTC list, transport-level `ATRV`, real-world fuel calibration vs pump (`FUEL (EST.)`), dated (calendar) Journeys
+  history (requires RTC / time verification), and Windows desktop CMake build of `brvd_graphite_tests` remain
   outside UX5 acceptance.
 - Raw Vgate logs contain BLE/ECU identifiers and must never be committed; test vectors use a synthetic `SAMPLE` VIN.
 
@@ -170,6 +170,22 @@ no fuel level, range or price. Implemented in `brvd/derived.hpp`.
   backlight turns off (`Board::backlight(0)`) while BLE, LivePoller, Trip and flash logging keep running. Any touch
   wakes the display immediately (swallowing that wake tap until release so no underlying control is triggered blindly);
   vehicle movement (`live_mode && ecu_online && speed > 0`) also wakes the screen automatically.
+- Journeys history (UX5.13, branch `feature/ux5-journeys`; reference `docs/ux/BRVD_Journeys_Demo.html`): Journeys page =
+  3 KPI cards (distance, drive time, avg fuel EST.) + left card with a 7-slot km bar chart (tap a bar = inspect that trip,
+  `<` `>` page through history, `LIVE` returns to the current trip; all targets >= 48 px, no scroll) + right card with 5
+  detail rows (avg/max speed, moving/idle, fuel EST., avg fuel EST., peak RPM/temp). Presentation is pure
+  (`present_journeys` in `ui/graphite/model.cpp`); `TripRecord`/`JourneyHistory` (500 trips) and the one-line text format
+  `J1,id,dist_m,engine_s,moving_s,fuel_ml,fuel_dist_m,vmax_dkmh,max_rpm,peak_coolant_c,flags` live in
+  `brvd/journeys.hpp`. Trips are numbered (`#N`), never dated. Rules: only LIVE trips are saved; a trip ends after 180 s
+  with the ECU offline or on the switch to SIMULATED; only trips >= 0.2 km or >= 60 s engine time are kept; a checkpoint
+  line is appended every 300 s (same id, replaced by the final line on load); `/logs/journeys.csv` is loaded at boot into
+  PSRAM, compacted when it has many checkpoint lines, and appends are queued (max 8) and retried every 5 s while a PC owns
+  the USB drive. Trip peaks (`max_speed/max_rpm/peak_coolant`) are added to `TripSummary`. VIN is never involved.
+  Empty / disconnected / stale states show `--`, never 0.
+  Evidence (2026-12-17, Windows MSYS2 g++ -std=c++17, host-only): `ux5_model_{trip_extremes,journey_record,journey_history,
+  journey_model}` and the existing `ux5_model_*` cases pass; `ui/graphite/view.cpp` passes `-fsyntax-only` against LVGL
+  9.4.0. Not observed: emulator render/bounds of the new page, ESP-IDF build of `graphite_main.cpp`/`vgate_logger.cpp`,
+  flash persistence, power-cut checkpoint, touch behaviour and readability on the device.
 - Observed 2026-12-16 (Linux, ESP-IDF v6.1.1, esp32p4): both profiles configure and **build** — Graphite
   `brvd.bin` 0x14B040 B (35 % of the 2 MB slot free), Drive Focus 0x14F0D0 B; emulator `render` still passes after the one
   format-cast fix in `view.cpp`. Not observed: boot, display, touch, BLE, timing, free internal heap, LVGL pool use

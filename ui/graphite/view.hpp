@@ -1,5 +1,6 @@
 #pragma once
 #include "alert.hpp"
+#include "model.hpp"
 #include "theme.hpp"
 #include <lvgl.h>
 #include <array>
@@ -56,6 +57,13 @@ public:
     lv_obj_t* bluetooth_button() const noexcept { return bluetooth_button_; }
     bool bounds_ok() const;          // visible text fits its box and does not overlap
     unsigned object_count() const;
+    // Journeys page. The history is owned by the host and must outlive the view; nullptr = no saved trips.
+    // Selection is by trip id (0 = live trip). Call refresh_journeys() after the host changed the history.
+    static constexpr int kJourneyOlder = 7, kJourneyNewer = 8, kJourneyLive = 9;   // action indices after the 7 slots
+    void set_history(const JourneyHistory* history);
+    void refresh_journeys();
+    const Journeys& journeys() const noexcept { return journeys_; }
+    lv_obj_t* journey_button(int action) const noexcept { return journey_buttons_[static_cast<std::size_t>(action)]; }
 private:
     struct Label { lv_obj_t* object; int x, y, w, h; int page; };   // absolute coordinates; page -1 = always visible
     struct Metric { lv_obj_t* value; lv_obj_t* tag; lv_obj_t* bar{nullptr}; int bar_w{0}; };
@@ -92,6 +100,8 @@ private:
     static void alert_event(lv_event_t* event);
     static void brightness_event(lv_event_t* event);
     static void sleep_event(lv_event_t* event);
+    static void journey_event(lv_event_t* event);
+    void journey_action(int action);
 
     lv_obj_t* screen_{nullptr};
     lv_obj_t* root_{nullptr};
@@ -139,8 +149,17 @@ private:
     lv_obj_t *speed_{nullptr}, *speed_tag_{nullptr}, *rpm_{nullptr}, *rpm_tag_{nullptr}, *rpm_fill_{nullptr};
     lv_obj_t* vin_{nullptr};
     std::array<lv_obj_t*, kVehicleRows> vehicle_values_{}, vehicle_units_{};
-    Metric distance_{}, journey_time_{}, avg_speed_{};
-    lv_obj_t *fuel_used_{nullptr}, *avg_consumption_{nullptr}, *moving_time_{nullptr};
+    Metric distance_{}, journey_time_{}, avg_fuel_{};
+    std::array<lv_obj_t*, 10> journey_buttons_{};            // 7 chart slots, older, newer, LIVE
+    std::array<NavContext, 10> journey_context_{};
+    std::array<lv_obj_t*, kJourneySlots> journey_bar_{}, journey_value_{}, journey_label_{};
+    std::array<lv_obj_t*, kJourneyRows> journey_rows_{};
+    lv_obj_t *journey_title_{nullptr}, *journey_status_{nullptr}, *journey_summary_{nullptr}, *journey_range_{nullptr};
+    lv_obj_t *journey_empty_{nullptr}, *journey_hint_{nullptr};
+    const JourneyHistory* history_{nullptr};
+    std::uint32_t journey_sel_{0};
+    int journey_off_{0};
+    Journeys journeys_{};
     lv_obj_t *mil_{nullptr}, *dtc_{nullptr};
     lv_obj_t *warmups_{nullptr}, *dist_clear_{nullptr}, *fuel_system_{nullptr}, *stft_{nullptr}, *ltft_{nullptr};
     std::array<lv_obj_t*, kMonitorCount> ready_since_{}, ready_cycle_{};

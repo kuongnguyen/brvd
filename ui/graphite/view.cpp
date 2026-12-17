@@ -51,7 +51,7 @@ View::Metric View::metric(lv_obj_t* parent, int page, int x, int y, int w, int h
     card(parent, x, y, w, h);
     const bool tall = h >= 100;
     const int pad = w <= 170 ? 10 : 12;
-    const int unit_w = w <= 170 ? 32 : 44;
+    const int unit_w = w <= 170 ? 32 : (unit && std::strlen(unit) > 5 ? 70 : 44);
     text(parent, page, name, &brvd_bold_14, &st_muted_, x + pad, y + 8, w - 2 * pad - unit_w, 18);
     if (unit && *unit) text(parent, page, unit, &brvd_bold_14, &st_muted_, x + w - pad - unit_w, y + 8, unit_w, 18, LV_TEXT_ALIGN_RIGHT);
     Metric m;
@@ -247,26 +247,108 @@ void View::build_vehicle(lv_obj_t* p) {
 void View::build_journeys(lv_obj_t* p) {
     constexpr int pg = 2;
     text(p, pg, "Journeys", &brvd_bold_22, &st_txt_, 16, 6, 300, 26);
+    journey_summary_ = text(p, pg, "NO SAVED TRIPS", &brvd_bold_14, &st_muted_, 440, 12, 344, 18, LV_TEXT_ALIGN_RIGHT);
     distance_ = metric(p, pg, 16, 40, 248, 84, "DISTANCE", "km");
     journey_time_ = metric(p, pg, 276, 40, 248, 84, "DRIVE TIME", "");
-    avg_speed_ = metric(p, pg, 536, 40, 248, 84, "AVG SPEED", "km/h");
+    avg_fuel_ = metric(p, pg, 536, 40, 248, 84, "AVG FUEL (EST.)", "L/100km");
+
+    // Left card: 7-slot bar chart (tap a bar to inspect that trip) + pager. Slots are 48 px wide touch targets.
     card(p, 16, 136, 372, 224);
-    text(p, pg, "LAST 7 DAYS", &brvd_bold_14, &st_muted_, 30, 148, 200, 16);
-    for (int i = 0; i < 7; ++i) box(p, 36 + i * 48, 240, 32, 4, &st_track_);
-    text(p, pg, "NO HISTORY", &brvd_bold_16, &st_warn_, 30, 262, 344, 20, LV_TEXT_ALIGN_CENTER);
-    text(p, pg, "Storage not connected, time unverified", &brvd_bold_14, &st_muted_, 30, 288, 344, 16, LV_TEXT_ALIGN_CENTER);
-    card(p, 400, 136, 384, 224);
-    text(p, pg, "THIS TRIP (SINCE POWER-ON)", &brvd_bold_14, &st_muted_, 414, 148, 340, 16);
-    const char* names[] = {"Fuel used (EST.)", "Avg consumption (EST.)", "Moving time"};
-    const char* units[] = {"L", "L/100km", ""};
-    lv_obj_t** targets[] = {&fuel_used_, &avg_consumption_, &moving_time_};
-    for (int i = 0; i < 3; ++i) {
-        const int y = 176 + i * 56;
-        if (i > 0) box(p, 414, y - 4, 356, 1, &st_line_);
-        text(p, pg, names[i], &brvd_bold_16, &st_txt_, 414, y + 12, 204, 20);
-        *targets[i] = text(p, pg, "--", &brvd_bold_22, &st_txt_, 620, y + 8, 84, 28, LV_TEXT_ALIGN_RIGHT);
-        text(p, pg, units[i], &brvd_bold_14, &st_muted_, 708, y + 14, 68, 18);
+    text(p, pg, "RECENT TRIPS - KM", &brvd_bold_14, &st_muted_, 30, 146, 220, 16);
+    journey_empty_ = text(p, pg, "", &brvd_bold_16, &st_warn_, 30, 196, 280, 20);
+    journey_hint_ = text(p, pg, "", &brvd_bold_14, &st_muted_, 30, 220, 280, 16);
+    for (std::size_t i = 0; i < kJourneySlots; ++i) {
+        const int x = 22 + static_cast<int>(i) * 50;
+        auto* slot = lv_obj_create(p);
+        lv_obj_remove_style_all(slot);
+        lv_obj_set_pos(slot, x, 172); lv_obj_set_size(slot, 48, 122);
+        lv_obj_add_flag(slot, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(slot, LV_OBJ_FLAG_SCROLLABLE);
+        journey_context_[i] = {this, static_cast<int>(i)};
+        lv_obj_add_event_cb(slot, journey_event, LV_EVENT_CLICKED, &journey_context_[i]);
+        journey_buttons_[i] = slot;
+        journey_bar_[i] = box(p, x + 12, 253, 24, 3, &st_fill_);
+        journey_value_[i] = text(p, pg, "", &brvd_bold_14, &st_txt_, x, 258, 48, 16, LV_TEXT_ALIGN_CENTER);
+        journey_label_[i] = text(p, pg, "", &brvd_bold_14, &st_muted_, x, 276, 48, 16, LV_TEXT_ALIGN_CENTER);
     }
+    box(p, 22, 256, 350, 1, &st_line_);
+    journey_buttons_[kJourneyOlder] = button(p, 28, 298, 56, 48, "<", &brvd_bold_22, pg);
+    journey_range_ = text(p, pg, "", &brvd_bold_14, &st_muted_, 86, 314, 132, 16, LV_TEXT_ALIGN_CENTER);
+    journey_buttons_[kJourneyNewer] = button(p, 220, 298, 56, 48, ">", &brvd_bold_22, pg);
+    journey_buttons_[kJourneyLive] = button(p, 294, 298, 82, 48, "LIVE", &brvd_bold_16, pg);
+    for (int a = kJourneyOlder; a <= kJourneyLive; ++a) {
+        journey_context_[static_cast<std::size_t>(a)] = {this, a};
+        lv_obj_add_event_cb(journey_buttons_[static_cast<std::size_t>(a)], journey_event, LV_EVENT_CLICKED,
+                            &journey_context_[static_cast<std::size_t>(a)]);
+    }
+
+    // Right card: details of the selected trip (live by default).
+    card(p, 400, 136, 384, 224);
+    journey_title_ = text(p, pg, "", &brvd_bold_14, &st_muted_, 414, 146, 220, 16);
+    journey_status_ = text(p, pg, "", &brvd_bold_14, &st_accent_, 640, 146, 130, 16, LV_TEXT_ALIGN_RIGHT);
+    for (std::size_t i = 0; i < kJourneyRows; ++i) {
+        const int y = 172 + static_cast<int>(i) * 36;
+        if (i > 0) box(p, 414, y - 3, 356, 1, &st_line_);
+        text(p, pg, kJourneyRowNames[i], &brvd_bold_14, &st_txt_, 414, y + 8, 162, 18);
+        journey_rows_[i] = text(p, pg, "--", &brvd_bold_16, &st_txt_, 578, y + 7, 128, 20, LV_TEXT_ALIGN_RIGHT);
+        text(p, pg, kJourneyRowUnits[i], &brvd_bold_14, &st_muted_, 710, y + 9, 70, 18);
+    }
+}
+
+void View::set_history(const JourneyHistory* history) {
+    history_ = history;
+    refresh_journeys();
+}
+void View::refresh_journeys() {
+    if (!have_model_) return;
+    journeys_ = present_journeys(history_, model_, journey_sel_, journey_off_);
+    if (journeys_.live_selected) journey_sel_ = 0;
+    const auto& j = journeys_;
+    const auto& c = palette(theme_);
+    apply_metric(distance_, j.distance); apply_metric(journey_time_, j.drive_time); apply_metric(avg_fuel_, j.avg_fuel);
+    set_text(journey_summary_, j.summary.data());
+    set_text(journey_title_, j.title.data());
+    set_text(journey_status_, j.status.data());
+    tone(journey_status_, j.status_tone, true);
+    set_text(journey_range_, j.range.data());
+    for (std::size_t i = 0; i < kJourneyRows; ++i) apply_row(journey_rows_[i], j.rows[i]);
+    set_text(journey_empty_, j.history_empty ? "NO SAVED TRIPS YET" : "");
+    set_text(journey_hint_, j.history_empty ? "Saved after a 0.2 km LIVE drive" : "");
+    for (std::size_t i = 0; i < kJourneySlots; ++i) {
+        const auto& bar = j.bars[i];
+        auto* slot = journey_buttons_[i];
+        if (bar.present) { lv_obj_remove_flag(slot, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(journey_bar_[i], LV_OBJ_FLAG_HIDDEN); }
+        else { lv_obj_add_flag(slot, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(journey_bar_[i], LV_OBJ_FLAG_HIDDEN); }
+        const int height = bar.present ? std::max(3, bar.ratio * 76 / 10000) : 3;
+        lv_obj_set_pos(journey_bar_[i], 22 + static_cast<int>(i) * 50 + 12, 256 - height);
+        lv_obj_set_height(journey_bar_[i], height);
+        lv_obj_set_style_bg_color(journey_bar_[i], color(bar.selected ? c.accent : c.muted), 0);
+        set_text(journey_value_[i], bar.present ? bar.value.data() : "");
+        set_text(journey_label_[i], bar.present ? bar.label.data() : "");
+        tone(journey_value_[i], bar.selected ? Tone::Accent : Tone::Normal, true);
+        tone(journey_label_[i], bar.selected ? Tone::Accent : Tone::Muted, true);
+    }
+    const bool states[] = {j.can_older, j.can_newer, !j.live_selected || journey_off_ > 0};
+    for (int k = 0; k < 3; ++k) {
+        auto* button = journey_buttons_[static_cast<std::size_t>(kJourneyOlder + k)];
+        if (states[k]) lv_obj_remove_state(button, LV_STATE_DISABLED); else lv_obj_add_state(button, LV_STATE_DISABLED);
+        lv_obj_set_style_text_color(lv_obj_get_child(button, 0), color(states[k] ? c.accent : c.muted), 0);
+    }
+}
+void View::journey_action(int action) {
+    if (action >= 0 && action < static_cast<int>(kJourneySlots)) {
+        const auto& bar = journeys_.bars[static_cast<std::size_t>(action)];
+        if (!bar.present) return;
+        journey_sel_ = bar.id;
+    } else if (action == kJourneyOlder) ++journey_off_;
+    else if (action == kJourneyNewer) --journey_off_;
+    else if (action == kJourneyLive) { journey_sel_ = 0; journey_off_ = 0; }
+    else return;
+    refresh_journeys();
+}
+void View::journey_event(lv_event_t* event) {
+    auto* context = static_cast<NavContext*>(lv_event_get_user_data(event));
+    context->view->journey_action(context->index);
 }
 
 void View::build_health(lv_obj_t* p) {
@@ -652,8 +734,7 @@ void View::update(const Model& m) {
     apply_row(vin_, m.vin);
     for (std::size_t i = 0; i < kVehicleRows; ++i) apply_row(vehicle_values_[i], m.vehicle_rows[i]);
 
-    apply_metric(distance_, m.distance); apply_metric(journey_time_, m.journey_time); apply_metric(avg_speed_, m.avg_speed);
-    apply_row(fuel_used_, m.fuel_used); apply_row(avg_consumption_, m.avg_consumption); apply_row(moving_time_, m.moving_time);
+    refresh_journeys();
 
     apply_row(mil_, m.mil); apply_row(dtc_, m.dtc);
     apply_row(warmups_, m.warmups); apply_row(dist_clear_, m.dist_since_clear); apply_row(fuel_system_, m.fuel_system);

@@ -126,6 +126,88 @@ int main(int argc, char** argv) {
         CHECK(gfx::sanitize(bad) == gfx::AlertConfig{});                           // unknown version -> defaults
         CHECK(gfx::sanitize(gfx::AlertConfig{}) == gfx::AlertConfig{});
         const gfx::AlertConfig d; CHECK(d.enabled && d.cold_rule && d.speed_limit_kmh == 80 && d.rpm_caution == 3500 && d.rpm_alarm == 5000);
+    } else if (test == "trip_extremes") {
+        const auto scene = desktop::make_scene(SceneKind::Normal, false);
+        CHECK(scene.trip.max_speed_kmh == 64 && scene.trip.max_rpm == 1850);
+        CHECK(scene.trip.has_coolant && scene.trip.peak_coolant_c == 86);
+        const auto none = desktop::make_scene(SceneKind::Empty, false);
+        CHECK(!none.trip.has_coolant && none.trip.max_speed_kmh == 0);
+    } else if (test == "journey_record") {
+        const auto scene = desktop::make_scene(SceneKind::Normal, false);
+        const auto r = make_record(7, scene.trip);
+        CHECK(r.id == 7 && r.distance_m > 24500 && r.distance_m < 24700 && r.engine_s == 1384 && r.moving_s == 1384);
+        CHECK(r.max_speed_dkmh == 640 && r.max_rpm == 1850 && r.peak_coolant_c == 86 && r.has_coolant() && r.has_fuel());
+        CHECK(record_qualifies(r));
+        TripRecord small; small.id = 1; small.distance_m = 199; small.engine_s = 59;
+        CHECK(!record_qualifies(small));
+        small.engine_s = 60; CHECK(record_qualifies(small));
+        small.engine_s = 0; small.distance_m = 200; CHECK(record_qualifies(small));
+        char line[kLineMax];
+        const auto n = format_record(r, line, sizeof line);
+        CHECK(n > 0 && line[n - 1] == '\n' && n < kLineMax);
+        TripRecord back; CHECK(parse_record(line, back) && back == r);
+        TripRecord cold; cold.id = 3; cold.peak_coolant_c = -5; cold.flags = TripRecord::kCoolant;
+        CHECK(format_record(cold, line, sizeof line) > 0 && parse_record(line, back) && back == cold);
+        CHECK(format_record(r, line, 10) == 0);
+        for (const char* bad : {"", "J2,1,2,3,4,5,6,7,8,9,0", "J1,0,1,1,1,1,1,1,1,1,0", "J1,1,2,3", "J1,1,2,3,4,5,6,7,8,9,9",
+                                "J1,1,2,3,4,5,6,7,8,9,1,junk", "J1,1,2,3,4,5,6,7,8,999,1", "garbage"})
+            CHECK(!parse_record(bad, back));
+        double v = 0;
+        TripRecord t; t.distance_m = 10000; t.moving_s = 9; CHECK(!t.avg_speed(v));
+        t.moving_s = 1800; CHECK(t.avg_speed(v) && v > 19.9 && v < 20.1);
+        t.flags = TripRecord::kFuel; t.fuel_ml = 800; t.fuel_distance_m = 99; CHECK(!t.avg_l100(v));
+        t.fuel_distance_m = 10000; CHECK(t.avg_l100(v) && v > 7.9 && v < 8.1);
+    } else if (test == "journey_history") {
+        JourneyHistory h;
+        CHECK(h.size() == 0 && h.next_id() == 1 && !h.upsert(TripRecord{}));
+        TripRecord r; r.id = 1; r.distance_m = 1000; CHECK(h.upsert(r));
+        r.distance_m = 2000; CHECK(h.upsert(r) && h.size() == 1 && h.at(0).distance_m == 2000);   // checkpoint then final
+        r.id = 2; CHECK(h.upsert(r) && h.size() == 2 && h.next_id() == 3 && h.find(1) && !h.find(9));
+        CHECK(h.total_km() > 3.99 && h.total_km() < 4.01);
+        JourneyHistory big;
+        for (std::uint32_t i = 1; i <= kMaxTrips + 20; ++i) { TripRecord x; x.id = i; x.distance_m = 1000; CHECK(big.upsert(x)); }
+        CHECK(big.size() == kMaxTrips && big.at(0).id == 21 && big.at(kMaxTrips - 1).id == kMaxTrips + 20);
+        CHECK(big.next_id() == kMaxTrips + 21 && !big.find(20));
+        big.clear(); CHECK(big.size() == 0 && big.next_id() == 1);
+    } else if (test == "journey_model") {
+        auto live = model(SceneKind::Normal, true);
+        JourneyHistory h; int off = 0;
+        auto j = gfx::present_journeys(&h, live, 0, off);
+        CHECK(j.history_empty && text(j.rows[0]) == "64 / 64" && std::string(j.summary.data()) == "NO SAVED TRIPS");
+        CHECK(j.live_selected && j.bars[6].present && j.bars[6].live && j.bars[6].selected && !j.bars[5].present);
+        CHECK(std::string(j.bars[6].label.data()) == "LIVE" && std::string(j.range.data()) == "LIVE");
+        CHECK(std::string(j.status.data()) == "RECORDING" && !j.can_older && !j.can_newer);
+        { int o = 0; const auto n = gfx::present_journeys(nullptr, live, 7, o); CHECK(n.history_empty && n.live_selected && n.bars[6].live); }
+        CHECK(text(j.distance) == "24.6" && text(j.drive_time) == "23:04" && text(j.rows[1]) == "23m / 0m");
+        CHECK(text(j.rows[4]) == "1850 / 86" && text(j.rows[2]) != "--" && text(j.avg_fuel) != "--");
+        for (std::uint32_t i = 1; i <= 10; ++i) {
+            TripRecord r; r.id = i; r.distance_m = i * 2000; r.engine_s = 600 * i; r.moving_s = 300 * i;
+            r.max_speed_dkmh = 800; r.max_rpm = 3000; r.peak_coolant_c = 90; r.flags = TripRecord::kCoolant; h.upsert(r);
+        }
+        j = gfx::present_journeys(&h, live, 0, off);
+        CHECK(!j.history_empty && j.can_older && !j.can_newer && std::string(j.range.data()) == "#5 - LIVE");
+        CHECK(std::string(j.summary.data()) == "10 trips, 110 km");
+        CHECK(std::string(j.bars[0].label.data()) == "#5" && std::string(j.bars[5].label.data()) == "#10" && j.bars[5].ratio > 8100 && j.bars[5].ratio < 8160);
+        j = gfx::present_journeys(&h, live, 4, off);                       // select a saved trip
+        CHECK(!j.live_selected && j.bars[0].id == 5 && !j.bars[0].selected);
+        CHECK(std::string(j.title.data()) == "TRIP #4" && std::string(j.status.data()) == "SAVED");
+        CHECK(text(j.distance) == "8.0" && text(j.rows[0]) == "24 / 80");
+        CHECK(text(j.rows[1]) == "20m / 20m" && text(j.rows[2]) == "--" && text(j.rows[3]) == "--" && text(j.rows[4]) == "3000 / 90");
+        off = 1; j = gfx::present_journeys(&h, live, 0, off);
+        CHECK(off == 1 && j.can_newer && j.can_older && std::string(j.range.data()) == "#4 - #10" && !j.bars[6].live);
+        off = 99; j = gfx::present_journeys(&h, live, 0, off);
+        CHECK(off == 4 && !j.can_older && std::string(j.range.data()) == "#1 - #7");
+        off = 0; j = gfx::present_journeys(&h, live, 999, off);             // unknown id falls back to live
+        CHECK(j.live_selected && std::string(j.title.data()) == "THIS TRIP");
+        // Live data not usable: never show 0 or a stale number.
+        for (auto kind : {SceneKind::Disconnected, SceneKind::Stale}) {
+            const auto bad = model(kind, true);
+            j = gfx::present_journeys(&h, bad, 0, off);
+            CHECK(text(j.distance) == "--" && !j.distance.current && text(j.rows[0]) == "--" && std::string(j.bars[6].value.data()) == "--");
+            CHECK(std::string(j.status.data()) != "RECORDING" && j.bars[6].ratio == 0);
+        }
+        j = gfx::present_journeys(&h, model(SceneKind::Disconnected, true), 0, off);
+        CHECK(std::string(j.status.data()) == "DISCONNECTED");
     } else return 2;
     return 0;
 }

@@ -28,6 +28,7 @@ add_library(brvd_portable
     "${ROOT}/components/brvd_obd/decoder.cpp"
     "${ROOT}/components/brvd_telemetry/telemetry.cpp"
     "${ROOT}/components/brvd_telemetry/derived.cpp"
+    "${ROOT}/components/brvd_telemetry/journeys.cpp"
     "${ROOT}/components/brvd_simulator/simulator.cpp"
     "${ROOT}/components/brvd_app/application.cpp"
     "${ROOT}/components/brvd_app/scenarios.cpp")
@@ -44,7 +45,7 @@ add_executable(brvd_graphite_model_tests graphite_model_tests.cpp "${ROOT}/ui/gr
 target_include_directories(brvd_graphite_model_tests PRIVATE "${ROOT}/ui/graphite" "${ROOT}/desktop")
 target_link_libraries(brvd_graphite_model_tests PRIVATE brvd_portable)
 brvd_cpp17(brvd_graphite_model_tests)
-foreach(test formatting readiness unavailable vin badges alert_levels alert_hysteresis alert_cold alert_config)
+foreach(test formatting readiness unavailable vin badges alert_levels alert_hysteresis alert_cold alert_config trip_extremes journey_record journey_history journey_model)
     add_test(NAME ux5_model_${test} COMMAND brvd_graphite_model_tests ${test})
 endforeach()
 add_executable(brvd_ble_registry_tests ble_registry_tests.cpp
