@@ -10,7 +10,10 @@ public:
     BluetoothView(Discovery discovery, ConnectionTransport& live_connection,
                   ConnectionTransport& simulated_connection, PeerStore* store = nullptr)
         : manager(discovery, live_connection, simulated_connection, store) {}
-    void mount(lv_obj_t* drive);
+    // Default keeps the accepted Drive Focus behavior (entry button + "Drive Focus" back caption).
+    // UX5 passes with_entry=false and opens the manager from Settings with open().
+    void mount(lv_obj_t* drive, bool with_entry = true, const char* back_caption = "Drive Focus");
+    void open();
     void update(std::uint32_t now);
     bool simulated_mode() const { return manager.simulated(); }
     bool has_saved_peer() const { return manager.has_saved_peer(); }

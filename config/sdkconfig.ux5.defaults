@@ -1,0 +1,4 @@
+# UX5 Graphite Automotive firmware profile (applied after the P2.5.2 defaults).
+# The 800x480 view needs ~100 KB of LVGL objects (observed in the emulator, 252 objects) plus the Bluetooth manager screen.
+CONFIG_LV_MEM_SIZE_KILOBYTES=256
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384

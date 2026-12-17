@@ -410,7 +410,7 @@ bool View::bounds_ok() const {
         lv_point_t size{};
         lv_text_get_size(&size, value, lv_obj_get_style_text_font(label.object, LV_PART_MAIN), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
         if (size.x > label.w || size.y > label.h || label.x < 0 || label.y < 0 || label.x + label.w > 800 || label.y + label.h > 480) {
-            std::fprintf(stderr, "TEXT_LIMIT '%s' actual=%dx%d box=%d,%d,%d,%d\n", value, size.x, size.y, label.x, label.y, label.w, label.h);
+            std::fprintf(stderr, "TEXT_LIMIT '%s' actual=%dx%d box=%d,%d,%d,%d\n", value, static_cast<int>(size.x), static_cast<int>(size.y), label.x, label.y, label.w, label.h);
             ok = false;
         }
         if (!*value) continue;

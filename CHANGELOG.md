@@ -5,8 +5,8 @@
 Data layer: read-only PID catalog (42 Mode 01 PIDs + Mode 09 `0902`), ISO-TP multi-frame parsing, per-channel
 telemetry, readiness decode, RAM-only VIN, estimated fuel/trip derivation, host tests (`ux5_*`).
 UI: Graphite Automotive view (Drive cockpit, My Vehicle, Journeys, Health, Settings; Dark/Light) in `ui/graphite/`
-with Montserrat Bold fonts and the owner's car photo, emulator tests `UX5_*`. LivePoller: bitmap discovery, one-time VIN and budgeted extended PIDs (host-tested only). Firmware integration and
-hardware are unchanged and unverified; see `docs/contracts/GRAPHITE_AUTOMOTIVE_UX5_CONTRACT.md`.
+with Montserrat Bold fonts and the owner's car photo, emulator tests `UX5_*`. LivePoller: bitmap discovery, one-time VIN and budgeted extended PIDs (host-tested only). Firmware profile `BRVD_GRAPHITE_FIRMWARE` (builds; not flashed or run).
+Hardware behavior is unverified; see `docs/contracts/GRAPHITE_AUTOMOTIVE_UX5_CONTRACT.md`.
 
 ## P2.5.3 RC2 (2026-12-16)
 

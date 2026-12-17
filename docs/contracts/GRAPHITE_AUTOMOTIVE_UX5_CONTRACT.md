@@ -1,6 +1,6 @@
 # Graphite Automotive UX5 contract (UX5.1 data layer + UI plan)
 
-Status: **data layer + UI implemented; host and emulator tested (Linux scratch build); not integrated into firmware; nothing run on a vehicle.**
+Status: **data layer, UI, LivePoller and firmware profile implemented; host/emulator tests pass and the firmware builds; never run on the device or a vehicle.**
 Branch `feature/ux5-graphite-automotive` (from 2.7.A `abd3621`). Owner decisions are
 recorded as ✔; everything else is marked ESTIMATE / UNVERIFIED.
 
@@ -74,9 +74,8 @@ no fuel level, range or price. Implemented in `brvd/derived.hpp`.
 - LivePoller extended (see §8) but **never run against a real adapter/vehicle**; its time budget is provisional.
   `ATST32` ≈ 200 ms/transaction with 3 ECUs is the worst case; actual transaction time is unmeasured.
 - Moving-vehicle behaviour, Mode 03 DTC list, ATRV in transport, per-tier freshness, fuel accuracy: not observed.
-- Firmware integration (replacing `main/drive_focus_main.cpp`, Bluetooth manager reachable from Settings, GT911 touch,
-  flash/RAM placement of the ~175 KB photo + fonts), ESP-IDF build, Windows desktop CMake build and any hardware test are
-  **not done** and need separate authorization.
+- On-device behavior of the UX5.6 firmware (boot, touch, BLE, timing, memory, readability), the Windows desktop CMake
+  build and any vehicle test are **not done**.
 - Raw Vgate log contains VIN/Cal-ID/BLE IDs and must never be committed; test vectors use a synthetic `SAMPLE` VIN.
 
 ## 7. UI (implemented in `ui/graphite/`, UX5.3)
@@ -118,3 +117,26 @@ no fuel level, range or price. Implemented in `brvd/derived.hpp`.
 - Tests: `G7-R16` in `ble_gatt_tests.cpp` (fake adapter, synthetic SAMPLE VIN): order, VIN once, allowlist for every
   request, core gap < 2000 ms in simulated time, ECU stays online, bitmaps/VIN/engine load decoded; `G7-R12` now loops
   until core PIDs detect the outage. Simulated time only — not a timing measurement.
+
+## 9. Firmware integration UX5.6 (profile `BRVD_GRAPHITE_FIRMWARE`, entry `main/graphite_main.cpp`)
+
+- New CMake option alongside `BRVD_DRIVE_FOCUS_FIRMWARE` (mutually exclusive); the Drive Focus profile and its code are
+  unchanged. Build (ESP-IDF v6.1.1, after `git submodule update --init --recursive third_party/esp_hosted` and the LVGL
+  9.4.0 tree in `build-p17-deps/src/lvgl-9.4.0`): `idf.py -B build-ux5 -DBRVD_GRAPHITE_FIRMWARE=ON set-target esp32p4`
+  then `idf.py -B build-ux5 build`. Never flashed by the agent.
+- Reuses the accepted display/GT911 board, double-framebuffer present path, BLE manager, NVS saved peer and the extended
+  `LivePoller`. `config/sdkconfig.ux5.defaults` (applied last): `LV_MEM_SIZE_KILOBYTES=256` (emulator used ~100 KB for the
+  view alone; the Drive Focus value 128 KB would be too tight with the Bluetooth screen) and main task stack 16 KB.
+  Partition table unchanged (2 MB factory slot).
+- `BluetoothView::mount(home, with_entry, back_caption)` + `open()`: the manager screen is opened from Settings →
+  Bluetooth manager (no header button, back caption "Back"); default arguments keep the Drive Focus behavior. The manager
+  screen keeps its existing dark styling (not themed by the Light setting).
+- SIMULATED mode (no saved peer, or "Use simulator"): scenario frames give the 5 core signals; the other channels,
+  readiness and the synthetic SAMPLE VIN are overlaid from `desktop/graphite_scene.hpp` (Normal fixture) so every page is
+  reviewable. The badges stay `SIMULATED / BLE OFF / OBD MOCK`; this overlay is never applied to LIVE data. Trip is reset
+  on each scenario change and on each mode switch. The VIN is never written to the log (only `vin=READ/NOT_READ`).
+- Theme (Dark/Light) is not persisted (storage not connected); the app starts Dark.
+- Observed 2026-12-16 (Linux, ESP-IDF v6.1.1, esp32p4): both profiles configure and **build** — Graphite
+  `brvd.bin` 0x14B040 B (35 % of the 2 MB slot free), Drive Focus 0x14F0D0 B; emulator `render` still passes after the one
+  format-cast fix in `view.cpp`. Not observed: boot, display, touch, BLE, timing, free internal heap, LVGL pool use
+  on hardware, readability in the car. Owner acceptance review on the device is the next step.

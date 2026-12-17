@@ -48,13 +48,13 @@ lv_obj_t* BluetoothView::button(lv_obj_t* parent, int x, int y, int w, int h, co
     lv_obj_add_event_cb(object, clicked, LV_EVENT_CLICKED, this);
     return object;
 }
-void BluetoothView::mount(lv_obj_t* drive) {
+void BluetoothView::mount(lv_obj_t* drive, bool with_entry, const char* back_caption) {
     home = drive;
-    entry = button(home, 491, 2, 145, 44, "Bluetooth");
+    if (with_entry) entry = button(home, 491, 2, 145, 44, "Bluetooth");
     screen = lv_obj_create(nullptr);
     lv_obj_set_style_bg_color(screen, lv_color_hex(0x101924), 0);
     lv_obj_set_style_text_color(screen, lv_color_white(), 0);
-    back = button(screen, 16, 10, 134, 48, "Drive Focus");
+    back = button(screen, 16, 10, 134, 48, back_caption);
     lv_label_set_text(label(screen, 176, 24), "Bluetooth Device Manager");
     source = button(screen, 540, 10, 244, 48, "Use simulator");
     status = label(screen, 20, 88);
@@ -75,6 +75,11 @@ void BluetoothView::mount(lv_obj_t* drive) {
 void BluetoothView::clicked(lv_event_t* event) {
     auto* view = static_cast<BluetoothView*>(lv_event_get_user_data(event));
     view->handle(static_cast<lv_obj_t*>(lv_event_get_current_target(event)));
+}
+void BluetoothView::open() {
+    manager.tick(lv_tick_get());
+    lv_screen_load(screen);
+    render();
 }
 void BluetoothView::handle(lv_obj_t* target) {
     const auto now = lv_tick_get();
