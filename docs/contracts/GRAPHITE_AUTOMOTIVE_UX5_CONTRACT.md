@@ -183,9 +183,11 @@ no fuel level, range or price. Implemented in `brvd/derived.hpp`.
   the USB drive. Trip peaks (`max_speed/max_rpm/peak_coolant`) are added to `TripSummary`. VIN is never involved.
   Empty / disconnected / stale states show `--`, never 0.
   Evidence (2026-12-17, Windows MSYS2 g++ -std=c++17, host-only): `ux5_model_{trip_extremes,journey_record,journey_history,
-  journey_model}` and the existing `ux5_model_*` cases pass; `ui/graphite/view.cpp` passes `-fsyntax-only` against LVGL
-  9.4.0. Not observed: emulator render/bounds of the new page, ESP-IDF build of `graphite_main.cpp`/`vgate_logger.cpp`,
-  flash persistence, power-cut checkpoint, touch behaviour and readability on the device.
+  journey_model}` and the existing `ux5_model_*` cases pass; ESP-IDF v6.1.1 esp32p4 `build-ux5` build completes. Windows
+  desktop build (`build-desktop-ux13`, LVGL 9.4.0 + SDL 2.32.10): emulator `UX5_{render,states,badges,navigation,alerts,
+  determinism,lifecycle}` pass (so the Windows `brvd_graphite_tests` target now builds), and `brvd_graphite_demo` (mouse =
+  touch; `--shots <prefix>` for headless captures) renders Journeys Dark/Light for selected/older/live/stale/disconnected/empty
+  with `bounds_ok`. Not observed: flash persistence, power-cut checkpoint, touch behaviour and readability on the device.
 - Observed 2026-12-16 (Linux, ESP-IDF v6.1.1, esp32p4): both profiles configure and **build** — Graphite
   `brvd.bin` 0x14B040 B (35 % of the 2 MB slot free), Drive Focus 0x14F0D0 B; emulator `render` still passes after the one
   format-cast fix in `view.cpp`. Not observed: boot, display, touch, BLE, timing, free internal heap, LVGL pool use

@@ -289,8 +289,8 @@ void View::build_journeys(lv_obj_t* p) {
     for (std::size_t i = 0; i < kJourneyRows; ++i) {
         const int y = 172 + static_cast<int>(i) * 36;
         if (i > 0) box(p, 414, y - 3, 356, 1, &st_line_);
-        text(p, pg, kJourneyRowNames[i], &brvd_bold_14, &st_txt_, 414, y + 8, 162, 18);
-        journey_rows_[i] = text(p, pg, "--", &brvd_bold_16, &st_txt_, 578, y + 7, 128, 20, LV_TEXT_ALIGN_RIGHT);
+        text(p, pg, kJourneyRowNames[i], &brvd_bold_14, &st_txt_, 414, y + 8, 138, 18);
+        journey_rows_[i] = text(p, pg, "--", &brvd_bold_16, &st_txt_, 554, y + 7, 152, 20, LV_TEXT_ALIGN_RIGHT);
         text(p, pg, kJourneyRowUnits[i], &brvd_bold_14, &st_muted_, 710, y + 9, 70, 18);
     }
 }
