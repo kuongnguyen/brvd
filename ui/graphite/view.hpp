@@ -1,6 +1,9 @@
 #pragma once
+#include "alert.hpp"
 #include "theme.hpp"
 #include <lvgl.h>
+#include <array>
+#include <cstdint>
 #include <vector>
 namespace brvd::gfx {
 class View {
@@ -16,6 +19,18 @@ public:
     void step_page(int delta);
     void set_theme(Theme theme);
     void set_storage_text(const char* value);
+    // Speed / RPM colour alerts (contract section 10). set_alerts() is for boot-time load and never notifies.
+    enum class AlertAction : std::uint8_t { Open, Back, Enable, Preset0, Preset1, Preset2, Preset3, Preset4,
+                                            SpeedMinus, SpeedPlus, CautionMinus, CautionPlus, AlarmMinus, AlarmPlus, Cold, Count };
+    void set_alerts(const AlertConfig& config);
+    const AlertConfig& alerts() const noexcept { return alerts_; }
+    void on_alerts_changed(void (*callback)(void*, const AlertConfig&), void* context) noexcept { alerts_cb_ = callback; alerts_ctx_ = context; }
+    lv_obj_t* alert_button(AlertAction action) const noexcept { return alert_buttons_[static_cast<std::size_t>(action)]; }
+    bool alerts_open() const noexcept { return alerts_open_; }
+    Level speed_level() const noexcept { return speed_level_; }
+    Level rpm_level() const noexcept { return rpm_level_; }
+    lv_obj_t* speed_object() const noexcept { return speed_; }
+    lv_obj_t* rpm_object() const noexcept { return rpm_; }
     Page page() const noexcept { return page_; }
     Theme theme() const noexcept { return theme_; }
     // Settings -> Bluetooth manager. The host owns the device manager screen.
@@ -31,7 +46,7 @@ private:
     struct NavContext { View* view; int index; };
     lv_obj_t* text(lv_obj_t* parent, int page, const char* value, const lv_font_t* font, lv_style_t* color,
                    int x, int y, int w, int h, lv_text_align_t align = LV_TEXT_ALIGN_LEFT);
-    lv_obj_t* button(lv_obj_t* parent, int x, int y, int w, int h, const char* caption, const lv_font_t* font);
+    lv_obj_t* button(lv_obj_t* parent, int x, int y, int w, int h, const char* caption, const lv_font_t* font, int page = 4);
     lv_obj_t* box(lv_obj_t* parent, int x, int y, int w, int h, lv_style_t* style);
     lv_obj_t* card(lv_obj_t* parent, int x, int y, int w, int h);
     Metric metric(lv_obj_t* parent, int page, int x, int y, int w, int h, const char* name, const char* unit,
@@ -43,15 +58,22 @@ private:
     void build_journeys(lv_obj_t* page);
     void build_health(lv_obj_t* page);
     void build_settings(lv_obj_t* page);
+    void build_alerts(lv_obj_t* settings_page);
+    void refresh_alerts();
+    void open_alerts(bool open);
+    void alert_action(AlertAction action);
+    void segment(lv_obj_t* button, bool on);
     void apply_palette();
     void apply_metric(Metric& metric, const Field& field);
     void apply_row(lv_obj_t* label, const Field& field);
+    unsigned tone_color(Tone tone, bool current) const;
     void tone(lv_obj_t* object, Tone tone, bool current);
     static void nav_event(lv_event_t* event);
     static void theme_event(lv_event_t* event);
     static void bluetooth_event(lv_event_t* event);
     static void gesture_event(lv_event_t* event);
     static void swipe_event(lv_event_t* event);
+    static void alert_event(lv_event_t* event);
 
     lv_obj_t* screen_{nullptr};
     lv_obj_t* root_{nullptr};
@@ -64,6 +86,16 @@ private:
     bool have_model_{false};
     void (*bluetooth_cb_)(void*){nullptr};
     void* bluetooth_ctx_{nullptr};
+    AlertConfig alerts_{};
+    Level speed_level_{Level::Normal}, rpm_level_{Level::Normal};
+    bool alerts_open_{false};
+    void (*alerts_cb_)(void*, const AlertConfig&){nullptr};
+    void* alerts_ctx_{nullptr};
+    lv_obj_t* alerts_panel_{nullptr};
+    std::array<lv_obj_t*, static_cast<std::size_t>(AlertAction::Count)> alert_buttons_{};
+    std::array<NavContext, static_cast<std::size_t>(AlertAction::Count)> alert_context_{};
+    lv_obj_t *alert_speed_value_{nullptr}, *alert_caution_value_{nullptr}, *alert_alarm_value_{nullptr};
+    lv_obj_t *limit_{nullptr}, *zone_caution_{nullptr}, *zone_alarm_{nullptr};
     std::vector<Label> labels_;
     std::array<NavContext, static_cast<std::size_t>(Page::Count)> nav_context_{};
     std::array<NavContext, 2> theme_context_{};

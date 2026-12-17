@@ -142,7 +142,7 @@ no fuel level, range or price. Implemented in `brvd/derived.hpp`.
   readiness and the synthetic SAMPLE VIN are overlaid from `desktop/graphite_scene.hpp` (Normal fixture) so every page is
   reviewable. The badges stay `SIMULATED / BLE OFF / OBD MOCK`; this overlay is never applied to LIVE data. Trip is reset
   on each scenario change and on each mode switch. The VIN is never written to the log (only `vin=READ/NOT_READ`).
-- Theme (Dark/Light) is not persisted (storage not connected); the app starts Dark.
+- Theme (Dark/Light) is not persisted (storage not connected); the app starts Dark. Alert thresholds are persisted in NVS (§10).
 - Swipe navigation (UX5.8): a horizontal swipe on the cockpit changes page — swipe left = next page, swipe right =
   previous (`View::step_page`), clamped (no wrap-around), in the page order Drive, My Vehicle, Journeys, Health,
   Settings. `LV_OBJ_FLAG_GESTURE_BUBBLE` is removed on `root_` so `LV_EVENT_GESTURE` lands there, and a press/drag
@@ -166,3 +166,29 @@ no fuel level, range or price. Implemented in `brvd/derived.hpp`.
   `brvd.bin` 0x14B040 B (35 % of the 2 MB slot free), Drive Focus 0x14F0D0 B; emulator `render` still passes after the one
   format-cast fix in `view.cpp`. Not observed: boot, display, touch, BLE, timing, free internal heap, LVGL pool use
   on hardware, readability in the car. Owner acceptance review on the device is the next step.
+
+## 10. Speed / RPM colour alerts (UX5.7, owner-approved 2026-12-16)
+
+Advisory only; the original instrument cluster stays authoritative. Read-only: no new OBD requests. Policy is pure and
+host-tested in `ui/graphite/alert.hpp`; the view applies it on every `View::update()`.
+
+- **Levels:** Normal (unchanged colour) → Caution (amber, palette `warn`) → Alarm (red, palette `danger`). Colour is applied
+  to the speed number, RPM number and RPM bar. At Alarm a text marker is added so the level is not colour-only:
+  `! OVER LIMIT` (speed card) and `! HIGH RPM` (RPM). No blinking or flashing.
+- **Speed:** user limit L (default 80 km/h; presets 50/60/80/90/100 plus ±5, range 30–200). Caution ≥ L − 5, Alarm ≥ L.
+  `LIMIT <L>` / `ALERTS OFF` is shown on the speed card. OBD `010D` is integer km/h and may differ from the cluster.
+- **RPM (warm):** Caution ≥ 3500, Alarm ≥ 5000 (editable ±100, Alarm ≥ Caution + 100, max 8000). The RPM bar scale stays
+  0–8000 (the owner's dial layout, UX5.9) and two zone marks under the bar follow the active thresholds.
+- **Cold engine rule** (switch, default ON): known coolant < 60 °C → thresholds become min(configured, 2500 / 3500).
+  Unknown coolant uses the warm thresholds.
+- **Hysteresis:** raise at the threshold, lower only after falling 100 RPM / 2 km/h below it.
+- **Unknown data:** a Field that is not current (STALE/INVALID/NO DATA/disconnected) never raises or holds a level and is
+  shown grey as before; alerts never display "normal" for unknown values.
+- **Settings → Speed/RPM alerts → OPEN** shows the panel (master switch, speed limit, RPM amber/red, cold rule, BACK);
+  leaving Settings closes it. Changes notify `on_alerts_changed`; `graphite_main.cpp` debounces 2 s and stores one NVS blob
+  (`brvd_ux5/alerts`, `AlertConfig`, version 1). Load applies `sanitize()` (unknown version → defaults, fields clamped).
+  This is the first persisted setting; theme is still not persisted.
+- Evidence (2026-12-16, Linux): host `ux5_model_alert_{levels,hysteresis,cold,config}` and `ux5_model_formatting`
+  pass; emulator case `alerts` (colours Dark/Light, hysteresis, cold rule, stale grey, disabled, panel controls and bounds,
+  panel closes on page change) passes with `render/states/badges/navigation/determinism/lifecycle`. Not observed: NVS
+  write/read on the device, touch feel, readability in the car, real-data behavior, effect of ~1 s core refresh on timeliness.

@@ -44,7 +44,7 @@ add_executable(brvd_graphite_model_tests graphite_model_tests.cpp "${ROOT}/ui/gr
 target_include_directories(brvd_graphite_model_tests PRIVATE "${ROOT}/ui/graphite" "${ROOT}/desktop")
 target_link_libraries(brvd_graphite_model_tests PRIVATE brvd_portable)
 brvd_cpp17(brvd_graphite_model_tests)
-foreach(test formatting readiness unavailable vin badges)
+foreach(test formatting readiness unavailable vin badges alert_levels alert_hysteresis alert_cold alert_config)
     add_test(NAME ux5_model_${test} COMMAND brvd_graphite_model_tests ${test})
 endforeach()
 add_executable(brvd_ble_registry_tests ble_registry_tests.cpp

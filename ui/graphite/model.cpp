@@ -1,4 +1,5 @@
 #include "model.hpp"
+#include "alert.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -97,9 +98,10 @@ Model present(const Snapshot& snapshot, const TripSummary& trip) noexcept {
     from_signal(m.speed, speed, c, 0);
     if (m.speed.current) m.speed.ratio = static_cast<int>(std::lround(std::clamp(speed.value / 200.0, 0.0, 1.0) * 10000.0));
     from_signal(m.rpm, rpm, c, 0, true);
-    if (m.rpm.current) m.rpm.ratio = static_cast<int>(std::lround(std::clamp(rpm.value / 8000.0, 0.0, 1.0) * 10000.0));
+    if (m.rpm.current) m.rpm.ratio = static_cast<int>(std::lround(std::clamp(rpm.value / static_cast<double>(kRpmScale), 0.0, 1.0) * 10000.0));
     from_signal(m.coolant, coolant, c, 0);
     if (m.coolant.current) m.coolant.ratio = static_cast<int>(std::lround(std::clamp((coolant.value - 40.0) / 100.0, 0.0, 1.0) * 10000.0));
+    m.speed_kmh = speed.value; m.rpm_value = rpm.value; m.coolant_c = coolant.value;
     from_signal(m.voltage, voltage, c, 1);
     if (m.voltage.current) m.voltage.ratio = static_cast<int>(std::lround(std::clamp((voltage.value - 10.0) / 6.0, 0.0, 1.0) * 10000.0));
     from_signal(m.load, ch(snapshot, Ch::EngineLoad), c, 0);

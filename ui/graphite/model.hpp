@@ -30,6 +30,7 @@ struct Model {
     const char* obd_badge{"OBD MOCK"};
     // Drive
     Field speed, rpm, coolant, voltage, load, trip_km, drive_time, fuel_rate;
+    double speed_kmh{0}, rpm_value{0}, coolant_c{0};   // raw values for alert evaluation; meaningful only when the Field is current
     std::array<char, 16> connection_text{}, engine_text{}, data_text{};
     // My Vehicle
     Field vin;                                         // text = 17 chars when current

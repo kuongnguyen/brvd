@@ -1,5 +1,6 @@
 // UX5 presentation-model host tests (no LVGL). Fixtures are synthetic; the VIN is a SAMPLE.
 #include "graphite_scene.hpp"
+#include "alert.hpp"
 #include <cstring>
 #include <iostream>
 #include <string>
@@ -22,7 +23,8 @@ int main(int argc, char** argv) {
         const auto m = model(SceneKind::Normal);
         CHECK(text(m.speed) == "64" && text(m.rpm) == "1,850" && text(m.coolant) == "86");
         CHECK(text(m.voltage) == "14.2" && text(m.load) == "24");
-        CHECK(m.rpm.ratio > 2000 && m.rpm.ratio < 2600);                 // 1850 / 8000
+        CHECK(m.rpm.ratio > 2200 && m.rpm.ratio < 2400);                 // 1850 / 8000
+        CHECK(m.speed_kmh == 64 && m.rpm_value == 1850 && m.coolant_c == 86);
         CHECK(text(m.drive_time) == "23:04" && text(m.moving_time) == "23:04");
         CHECK(text(m.trip_km) == "24.6" && text(m.avg_speed) == "64.0");
         CHECK(text(m.fuel_rate) == "1.3");
@@ -70,6 +72,60 @@ int main(int argc, char** argv) {
         CHECK(std::string(live.source_badge) == "LIVE OBD" && std::string(live.ble_badge) == "BLE ON" &&
               std::string(live.obd_badge) == "OBD LIVE");
         CHECK(std::string(model(SceneKind::Disconnected, true).ble_badge) == "BLE OFF");
+    } else if (test == "alert_levels") {
+        using gfx::Level; const gfx::AlertConfig cfg;           // defaults: limit 80, RPM 3500/5000
+        const auto s = gfx::speed_thresholds(cfg);
+        CHECK(s.caution == 75 && s.alarm == 80);
+        CHECK(gfx::classify(Level::Normal, 74, s, 2) == Level::Normal);
+        CHECK(gfx::classify(Level::Normal, 75, s, 2) == Level::Caution);
+        CHECK(gfx::classify(Level::Normal, 80, s, 2) == Level::Alarm);
+        const auto r = gfx::rpm_thresholds(cfg, true, 90);
+        CHECK(r.caution == 3500 && r.alarm == 5000);
+        CHECK(gfx::classify(Level::Normal, 3499, r, 100) == Level::Normal);
+        CHECK(gfx::classify(Level::Normal, 3500, r, 100) == Level::Caution);
+        CHECK(gfx::classify(Level::Normal, 4999, r, 100) == Level::Caution);
+        CHECK(gfx::classify(Level::Normal, 5000, r, 100) == Level::Alarm);
+        CHECK(gfx::classify(Level::Normal, 7000, r, 100) == Level::Alarm);
+    } else if (test == "alert_hysteresis") {
+        using gfx::Level; const gfx::Thresholds t{3500, 5000};
+        CHECK(gfx::classify(Level::Alarm, 4950, t, 100) == Level::Alarm);       // inside the band: hold
+        CHECK(gfx::classify(Level::Alarm, 4899, t, 100) == Level::Caution);     // below alarm - 100: drop one level
+        CHECK(gfx::classify(Level::Alarm, 3450, t, 100) == Level::Caution);
+        CHECK(gfx::classify(Level::Alarm, 3399, t, 100) == Level::Normal);      // large drop goes straight to Normal
+        CHECK(gfx::classify(Level::Caution, 3450, t, 100) == Level::Caution);
+        CHECK(gfx::classify(Level::Caution, 3399, t, 100) == Level::Normal);
+        CHECK(gfx::classify(Level::Caution, 4950, t, 100) == Level::Caution);   // never raised by the hysteresis band
+        const gfx::Thresholds v{75, 80};
+        CHECK(gfx::classify(Level::Alarm, 79, v, 2) == Level::Alarm && gfx::classify(Level::Alarm, 77, v, 2) == Level::Caution);
+        CHECK(gfx::classify(Level::Caution, 73, v, 2) == Level::Caution && gfx::classify(Level::Caution, 72, v, 2) == Level::Normal);
+        Level level = Level::Normal; int changes = 0;                              // chatter around a threshold: no flicker
+        for (int rpm : {4990, 5000, 4990, 5010, 4960, 5000, 4990}) { const auto next = gfx::classify(level, rpm, t, 100); changes += next != level; level = next; }
+        CHECK(changes == 2 && level == Level::Alarm);                              // Normal->Caution->Alarm only
+    } else if (test == "alert_cold") {
+        gfx::AlertConfig cfg;
+        auto t = gfx::rpm_thresholds(cfg, true, 59);
+        CHECK(t.caution == 2500 && t.alarm == 3500);                              // cold: coolant < 60
+        t = gfx::rpm_thresholds(cfg, true, 60);
+        CHECK(t.caution == 3500 && t.alarm == 5000);
+        t = gfx::rpm_thresholds(cfg, false, 20);
+        CHECK(t.caution == 3500 && t.alarm == 5000);                              // unknown coolant: warm thresholds
+        cfg.cold_rule = false;
+        t = gfx::rpm_thresholds(cfg, true, 20);
+        CHECK(t.caution == 3500 && t.alarm == 5000);
+        cfg.cold_rule = true; cfg.rpm_caution = 2000; cfg.rpm_alarm = 3000;      // user thresholds already below the cold ones
+        t = gfx::rpm_thresholds(cfg, true, 20);
+        CHECK(t.caution == 2000 && t.alarm == 3000);
+    } else if (test == "alert_config") {
+        gfx::AlertConfig bad; bad.speed_limit_kmh = 500; bad.rpm_caution = 7990; bad.rpm_alarm = 100;
+        const auto ok = gfx::sanitize(bad);
+        CHECK(ok.speed_limit_kmh == 200 && ok.rpm_caution == 7900 && ok.rpm_alarm == 8000);
+        bad = gfx::AlertConfig{}; bad.speed_limit_kmh = 3; bad.rpm_caution = 10;
+        const auto low = gfx::sanitize(bad);
+        CHECK(low.speed_limit_kmh == 30 && low.rpm_caution == 1000 && low.rpm_alarm == 5000);
+        bad = gfx::AlertConfig{}; bad.version = 9; bad.speed_limit_kmh = 120;
+        CHECK(gfx::sanitize(bad) == gfx::AlertConfig{});                           // unknown version -> defaults
+        CHECK(gfx::sanitize(gfx::AlertConfig{}) == gfx::AlertConfig{});
+        const gfx::AlertConfig d; CHECK(d.enabled && d.cold_rule && d.speed_limit_kmh == 80 && d.rpm_caution == 3500 && d.rpm_alarm == 5000);
     } else return 2;
     return 0;
 }

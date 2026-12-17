@@ -17,6 +17,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "nvs.h"
 #include "sdkconfig.h"
 
 static_assert(__cplusplus == 201703L, "Graphite firmware requires C++17");
@@ -55,9 +56,40 @@ struct Firmware {
     std::uint32_t dirty_pixels{};
     bool backlight_ready{};
     bool live_mode{};
+    bool alerts_dirty{};                       // alert settings changed; flushed to NVS after a quiet period
+    std::uint32_t alerts_changed_at{};
 };
 
 std::uint32_t ticks() { return static_cast<std::uint32_t>(esp_timer_get_time() / 1000); }
+
+// Speed/RPM alert settings (contract section 10). One small blob; anything unreadable falls back to the defaults.
+constexpr char kAlertNamespace[] = "brvd_ux5";
+constexpr char kAlertKey[] = "alerts";
+constexpr std::uint32_t kAlertFlushMs = 2000;           // debounce stepper taps so flash is written once per edit session
+
+brvd::gfx::AlertConfig load_alerts() {
+    brvd::gfx::AlertConfig config;
+    nvs_handle_t handle{};
+    if (nvs_open(kAlertNamespace, NVS_READONLY, &handle) != ESP_OK) return config;
+    std::size_t size = sizeof config;
+    brvd::gfx::AlertConfig stored;
+    if (nvs_get_blob(handle, kAlertKey, &stored, &size) == ESP_OK && size == sizeof stored) config = brvd::gfx::sanitize(stored);
+    nvs_close(handle);
+    return config;
+}
+void save_alerts(const brvd::gfx::AlertConfig& config) {
+    nvs_handle_t handle{};
+    esp_err_t err = nvs_open(kAlertNamespace, NVS_READWRITE, &handle);
+    if (err == ESP_OK) {
+        err = nvs_set_blob(handle, kAlertKey, &config, sizeof config);
+        if (err == ESP_OK) err = nvs_commit(handle);
+        nvs_close(handle);
+    }
+    if (err == ESP_OK) ESP_LOGI(kTag, "Alert settings saved enabled=%d limit=%u amber=%u red=%u cold=%d", config.enabled,
+                                static_cast<unsigned>(config.speed_limit_kmh), static_cast<unsigned>(config.rpm_caution),
+                                static_cast<unsigned>(config.rpm_alarm), config.cold_rule);
+    else ESP_LOGW(kTag, "Alert settings save failed err=0x%x", static_cast<unsigned>(err));
+}
 
 void flush(lv_display_t* display, const lv_area_t* area, std::uint8_t*) {
     auto* state = static_cast<Firmware*>(lv_display_get_user_data(display));
@@ -225,6 +257,11 @@ extern "C" void app_main() {
     state->view = new (std::nothrow) brvd::gfx::View(state->main_screen);
     ESP_ERROR_CHECK(state->view ? ESP_OK : ESP_ERR_NO_MEM);
     state->view->set_storage_text(brvd::log::state_label());
+    state->view->set_alerts(load_alerts());
+    state->view->on_alerts_changed([](void* context, const brvd::gfx::AlertConfig&) {
+        auto* firmware = static_cast<Firmware*>(context);
+        firmware->alerts_dirty = true; firmware->alerts_changed_at = ticks();
+    }, state);
     state->demo = brvd::desktop::make_scene(brvd::desktop::SceneKind::Normal, false).snapshot;
     select_scenario(*state, 0);
     if (state->bluetooth.has_saved_peer()) {
@@ -289,6 +326,10 @@ extern "C" void app_main() {
             state->last_step = now;
         }
 
+        if (state->alerts_dirty && now - state->alerts_changed_at >= kAlertFlushMs) {
+            state->alerts_dirty = false;
+            save_alerts(state->view->alerts());
+        }
         if (now - state->last_heartbeat >= 5000) {
             state->view->set_storage_text(brvd::log::state_label());
             heartbeat(*state);

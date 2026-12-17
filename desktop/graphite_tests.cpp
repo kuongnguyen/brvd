@@ -2,6 +2,7 @@
 #include "graphite_scene.hpp"
 #include "runtime.hpp"
 #include "view.hpp"
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -101,6 +102,85 @@ int main(int argc, char** argv) try {
         lv_mem_monitor(&after);
         require(after.free_size == before.free_size && lv_mem_test() == LV_RESULT_OK, "retained heap growth");
         std::cout << "objects=" << count << " LVGL_free=" << after.free_size << '\n';
+    } else if (selected == "alerts") {
+        const auto scene = desktop::make_scene(desktop::SceneKind::Normal, false);
+        const auto drive = [&](double speed, double rpm, double coolant) {
+            auto m = gfx::present(scene.snapshot, scene.trip);
+            m.speed_kmh = speed; m.rpm_value = rpm; m.coolant_c = coolant;
+            std::snprintf(m.speed.text.data(), m.speed.text.size(), "%.0f", speed);
+            std::snprintf(m.rpm.text.data(), m.rpm.text.size(), "%.0f", rpm);
+            m.rpm.ratio = static_cast<int>(rpm / 8000.0 * 10000.0);
+            return m;
+        };
+        const auto text_is = [](lv_obj_t* object, unsigned hex) { return lv_color_eq(lv_obj_get_style_text_color(object, LV_PART_MAIN), lv_color_hex(hex)); };
+        for (auto theme : {gfx::Theme::Dark, gfx::Theme::Light}) {
+            const auto& p = gfx::palette(theme);
+            view.set_theme(theme); view.set_page(gfx::Page::Drive);
+            view.set_alerts(gfx::AlertConfig{});
+            view.update(drive(64, 1850, 86)); host.render();
+            require(view.speed_level() == gfx::Level::Normal && view.rpm_level() == gfx::Level::Normal, "levels normal");
+            require(text_is(view.speed_object(), p.text) && text_is(view.rpm_object(), p.accent), "normal colours");
+            view.update(drive(76, 3600, 86)); host.render();
+            require(view.speed_level() == gfx::Level::Caution && view.rpm_level() == gfx::Level::Caution, "levels caution");
+            require(text_is(view.speed_object(), p.warn) && text_is(view.rpm_object(), p.warn), "amber colours");
+            capture(host, theme == gfx::Theme::Dark ? "alert-caution" : "alert-caution", gfx::Page::Drive, theme);
+            view.update(drive(82, 5200, 86)); host.render();
+            require(view.speed_level() == gfx::Level::Alarm && view.rpm_level() == gfx::Level::Alarm, "levels alarm");
+            require(text_is(view.speed_object(), p.danger) && text_is(view.rpm_object(), p.danger), "red colours");
+            require(view.bounds_ok(), "alarm text bounds");
+            capture(host, "alert-alarm", gfx::Page::Drive, theme);
+            view.update(drive(79, 4950, 86)); require(view.speed_level() == gfx::Level::Alarm && view.rpm_level() == gfx::Level::Alarm, "hysteresis hold");
+            view.update(drive(77, 4850, 86)); require(view.speed_level() == gfx::Level::Caution && view.rpm_level() == gfx::Level::Caution, "hysteresis release");
+            view.update(drive(30, 2600, 40)); require(view.rpm_level() == gfx::Level::Caution, "cold amber");
+            view.update(drive(30, 3600, 40)); require(view.rpm_level() == gfx::Level::Alarm, "cold red");
+            view.update(drive(30, 3600, 70)); require(view.rpm_level() == gfx::Level::Caution, "warm amber");
+            auto stale = drive(200, 6500, 86);
+            stale.speed.current = false; stale.rpm.current = false; stale.speed.state = "STALE"; stale.rpm.state = "STALE";
+            view.update(stale); host.render();
+            require(view.speed_level() == gfx::Level::Normal && view.rpm_level() == gfx::Level::Normal, "stale level");
+            require(text_is(view.speed_object(), p.muted) && text_is(view.rpm_object(), p.muted), "stale is grey");
+            capture(host, "alert-stale", gfx::Page::Drive, theme);
+            auto off = gfx::AlertConfig{}; off.enabled = false; view.set_alerts(off);
+            view.update(drive(120, 6000, 86));
+            require(view.speed_level() == gfx::Level::Normal && view.rpm_level() == gfx::Level::Normal, "alerts off");
+            view.set_alerts(gfx::AlertConfig{});
+        }
+        // Settings -> Alerts panel: open/close, controls, change notifications.
+        static int changes = 0; static gfx::AlertConfig last;
+        view.on_alerts_changed([](void*, const gfx::AlertConfig& c) { ++changes; last = c; }, nullptr);
+        view.set_theme(gfx::Theme::Dark);
+        view.update(drive(64, 1850, 86));
+        click(view.nav_button(gfx::Page::Settings)); host.render();
+        require(!view.alerts_open() && view.bounds_ok(), "settings bounds");
+        capture(host, "settings-with-alerts", gfx::Page::Settings, gfx::Theme::Dark);
+        click(view.alert_button(gfx::View::AlertAction::Open)); host.render();
+        require(view.alerts_open() && view.bounds_ok(), "panel open bounds");
+        capture(host, "alerts-panel", gfx::Page::Settings, gfx::Theme::Dark);
+        click(view.alert_button(gfx::View::AlertAction::Preset4)); host.render();
+        require(view.alerts().speed_limit_kmh == 100 && changes == 1 && last.speed_limit_kmh == 100, "preset 100");
+        click(view.alert_button(gfx::View::AlertAction::SpeedMinus));
+        require(view.alerts().speed_limit_kmh == 95 && changes == 2, "speed minus");
+        click(view.alert_button(gfx::View::AlertAction::Preset4)); click(view.alert_button(gfx::View::AlertAction::Preset4));
+        require(changes == 3 && view.alerts().speed_limit_kmh == 100, "no change -> no notification");
+        click(view.alert_button(gfx::View::AlertAction::CautionPlus));
+        require(view.alerts().rpm_caution == 3600 && changes == 4, "caution plus");
+        for (int i = 0; i < 20; ++i) click(view.alert_button(gfx::View::AlertAction::CautionPlus));
+        require(view.alerts().rpm_caution == 4900 && view.alerts().rpm_alarm == 5000, "caution cannot reach alarm");
+        for (int i = 0; i < 20; ++i) click(view.alert_button(gfx::View::AlertAction::AlarmMinus));
+        require(view.alerts().rpm_alarm == 5000, "alarm cannot reach caution");
+        for (int i = 0; i < 30; ++i) click(view.alert_button(gfx::View::AlertAction::AlarmPlus));
+        require(view.alerts().rpm_alarm == 8000, "alarm max");
+        click(view.alert_button(gfx::View::AlertAction::Enable)); click(view.alert_button(gfx::View::AlertAction::Cold));
+        require(!view.alerts().enabled && !view.alerts().cold_rule, "toggles");
+        host.render(); require(view.bounds_ok(), "panel bounds after edits");
+        capture(host, "alerts-panel-edited", gfx::Page::Settings, gfx::Theme::Dark);
+        view.set_theme(gfx::Theme::Light); host.render();
+        require(view.bounds_ok(), "panel light bounds");
+        capture(host, "alerts-panel", gfx::Page::Settings, gfx::Theme::Light);
+        click(view.alert_button(gfx::View::AlertAction::Back)); host.render();
+        require(!view.alerts_open() && view.bounds_ok(), "panel closed");
+        click(view.alert_button(gfx::View::AlertAction::Open));
+        click(view.nav_button(gfx::Page::Drive)); require(!view.alerts_open(), "leaving Settings closes the panel");
     } else if (selected == "determinism") {
         const auto scene = desktop::make_scene(desktop::SceneKind::Normal, false);
         show(host, view, scene, gfx::Page::Drive, gfx::Theme::Dark);
