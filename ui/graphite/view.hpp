@@ -82,9 +82,10 @@ private:
                    int x, int y, int w, int h, lv_text_align_t align = LV_TEXT_ALIGN_LEFT);
     lv_obj_t* button(lv_obj_t* parent, int x, int y, int w, int h, const char* caption, const lv_font_t* font, int page = 4);
     lv_obj_t* box(lv_obj_t* parent, int x, int y, int w, int h, lv_style_t* style);
+    lv_obj_t* icon(lv_obj_t* parent, const lv_image_dsc_t* src, int x, int y, lv_style_t* style);
     lv_obj_t* card(lv_obj_t* parent, int x, int y, int w, int h);
     Metric metric(lv_obj_t* parent, int page, int x, int y, int w, int h, const char* name, const char* unit,
-                  bool with_bar = false);
+                  bool with_bar = false, const lv_image_dsc_t* ic = nullptr);
     void build_header();
     void build_nav();
     void build_drive(lv_obj_t* page);
@@ -121,7 +122,7 @@ private:
 
     lv_obj_t* screen_{nullptr};
     lv_obj_t* root_{nullptr};
-    std::array<lv_obj_t*, static_cast<std::size_t>(Page::Count)> pages_{}, nav_{};
+    std::array<lv_obj_t*, static_cast<std::size_t>(Page::Count)> pages_{}, nav_{}, nav_icons_{};
     std::array<lv_obj_t*, 2> theme_buttons_{};
     std::array<lv_obj_t*, 2> brightness_buttons_{};
     std::array<NavContext, 2> brightness_context_{};
@@ -157,7 +158,7 @@ private:
     std::array<NavContext, 2> theme_context_{};
     // styles
     lv_style_t st_bg_, st_card_, st_hero_card_, st_line_, st_txt_, st_muted_, st_accent_, st_warn_, st_track_, st_fill_,
-               st_nav_idle_, st_nav_on_, st_backing_, st_dot_, st_button_;
+               st_nav_idle_, st_nav_on_, st_backing_, st_dot_, st_button_, st_icon_muted_, st_icon_accent_;
     // widgets updated from the model
     lv_obj_t *source_badge_{nullptr}, *ble_badge_{nullptr}, *obd_badge_{nullptr};
     Metric coolant_{}, voltage_{}, load_{}, trip_{}, drive_time_{}, fuel_rate_{};
