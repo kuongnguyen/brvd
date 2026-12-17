@@ -7,6 +7,7 @@ namespace brvd::ui {
 Model present(const Snapshot& snapshot) noexcept {
     Model model;
     model.connected=snapshot.connection==Connection::Connected;
+    model.live=snapshot.source==Source::Live;
     for(std::size_t i=0;i<5;++i){
         const auto& signal=snapshot.signals[i];
         auto& reading=model.readings[i];

@@ -12,9 +12,11 @@ correspondence. Independent literal vectors test formulas and lengths.
 | 0D | 1 | A | km/h | 0 to 255 |
 | 11 | 1 | 100A/255 | % throttle | 0 to 100 |
 | 42 | 2 | (256A+B)/1000 | V control module | 0 to 65.535 |
+| 67 | 3 | B-40 (requires `(A & 0x01) != 0`, Sensor 1 / ECT1) | deg C | -40 to 215 |
 
 Double precision preserves fractions; display rounding is not decoder scope.
 Zero and negative coolant within formula range are valid. PID 11 is not
 accelerator pedal position. PID 42 is not verified battery-terminal voltage.
-PID 00 cannot imply PID 42 support. Synthetic extremes are mathematical limits,
-never expected/safe vehicle readings. No invented thresholds or Honda claims.
+PID 67 returns `std::nullopt` if bit 0 of byte `A` is `0` (Sensor 1 absent).
+PID 00 cannot imply PID 42 or PID 67 support. Synthetic extremes are mathematical
+limits, never expected/safe vehicle readings. No invented thresholds.

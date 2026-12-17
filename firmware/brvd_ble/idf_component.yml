@@ -1,0 +1,6 @@
+dependencies:
+  idf: "==6.1.1"
+  espressif/esp_wifi_remote: "==1.6.5"
+  espressif/esp_hosted:
+    version: "==2.3.2"
+    override_path: "../../third_party/esp_hosted"

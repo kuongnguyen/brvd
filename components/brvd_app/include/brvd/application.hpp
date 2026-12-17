@@ -7,6 +7,9 @@ class Application {
 public:
     Application(const IClock& clock, IObdTransport& transport, ILogger* logger = nullptr) noexcept
         : clock_(clock), transport_(transport), logger_(logger) {}
+    void configure(Source source, HeaderMode header_mode,
+                   std::uint32_t preferred_ecu = 0, Millis request_timeout_ms = 500) noexcept;
+    void reset() noexcept;
     Status initialize() noexcept;
     Status start() noexcept;
     Status tick() noexcept;
@@ -24,6 +27,10 @@ private:
     Lifecycle lifecycle_{};
     Telemetry telemetry_{};
     Elm327Parser parser_{};
+    Source source_{Source::Simulated};
+    HeaderMode header_mode_{HeaderMode::Headerless};
+    std::uint32_t preferred_ecu_{0};
+    Millis request_timeout_ms_{500};
     bool pending_{false};
     Request request_{0};
     std::uint64_t transaction_{0};

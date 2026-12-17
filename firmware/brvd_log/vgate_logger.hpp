@@ -1,0 +1,29 @@
+#pragma once
+// Persistent Vgate BLE/ELM327/OBD logger backed by a 4 MB FATFS wear-levelled flash partition
+// ("brvd_log") and exposed to a PC as a USB Mass Storage drive over ESP32-P4 High-Speed USB OTG.
+// VIN payloads (Mode 09 PID 02 / "49 02") are never written to flash.
+
+namespace brvd::log {
+
+enum class StorageState {
+    Unavailable,
+    Recording,      // Mounted locally by ESP32 at /logs; accepting Vgate/BLE/LIVE logs
+    UsbMounted,     // Claimed by PC host over USB Mass Storage; local writes paused safely
+};
+
+// Mounts wear-levelled FATFS on "brvd_log", starts TinyUSB MSC on the High-Speed USB OTG port,
+// creates a new session log file, and installs the ESP_LOG vprintf hook.
+// Safe to call once at boot; returns false if flash/USB init fails (app continues normally).
+bool init();
+
+// Explicit formatted log entry written directly to the current Vgate session file (if mounted).
+void write_line(const char* tag, const char* message);
+
+// Flushes buffered log lines to flash (also called periodically by the background writer task).
+void flush();
+
+// Current storage state for Settings UI / diagnostics.
+StorageState state();
+const char* state_label();
+
+} // namespace brvd::log

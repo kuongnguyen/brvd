@@ -1,4 +1,5 @@
 #include "brvd/obd.hpp"
+#include "brvd/catalog.hpp"
 namespace brvd {
 namespace {
 bool space(char c) noexcept { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
@@ -13,21 +14,22 @@ std::optional<Request> parse_request(std::string_view text) noexcept {
     if (text.size() > 16) return std::nullopt;
     while (!text.empty() && space(text.front())) text.remove_prefix(1);
     while (!text.empty() && space(text.back())) text.remove_suffix(1);
-    if (text.size() < 4 || text[0] != '0' || text[1] != '1') return std::nullopt;
+    if (text.size() < 4 || text[0] != '0' || (text[1] != '1' && text[1] != '9')) return std::nullopt;
+    const std::uint8_t mode = text[1] == '1' ? 0x01 : 0x09;
     std::size_t pos = 2;
     while (pos < text.size() && (text[pos] == ' ' || text[pos] == '\t')) ++pos;
     if (pos + 2 != text.size()) return std::nullopt;
     const int high = hex(text[pos]), low = hex(text[pos + 1]);
     if (high < 0 || low < 0) return std::nullopt;
     const auto pid = static_cast<std::uint8_t>(high * 16 + low);
-    for (auto allowed : kAllowedPids) if (pid == allowed) return Request{pid};
+    if (mode == 0x09) return pid == 0x02 ? std::optional<Request>(Request{0x02, 0x09}) : std::nullopt;
+    if (find_pid(pid)) return Request{pid};
     return std::nullopt;
 }
 std::string_view request_text(Request request) noexcept {
-    switch (request.pid) {
-    case 0x00: return "0100"; case 0x05: return "0105"; case 0x0c: return "010C";
-    case 0x0d: return "010D"; case 0x11: return "0111"; case 0x42: return "0142";
-    default: return {};
-    }
+    if (request.mode == 0x09) return request.pid == 0x02 ? std::string_view("0902") : std::string_view();
+    if (request.mode != 0x01) return {};
+    const auto* info = find_pid(request.pid);
+    return info ? std::string_view(info->request) : std::string_view();
 }
 }

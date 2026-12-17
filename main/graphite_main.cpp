@@ -1,0 +1,384 @@
+// UX5.6 firmware entry: Graphite Automotive UI on the accepted P4 display/touch, BLE and LivePoller stack.
+// Hardware profile: BRVD_GRAPHITE_FIRMWARE (Drive Focus firmware stays available as its own profile).
+#include "ble_manager.hpp"
+#include "bluetooth_graphite_view.hpp"
+#include "brvd/esp_clock.hpp"
+#include "display_board.hpp"
+#include "live_poller.hpp"
+#include "vgate_logger.hpp"
+#include "../ui/drive_focus/scenario_frames.hpp"   // simulator scenario recorder (header only)
+#include "../desktop/graphite_scene.hpp"          // synthetic fixtures (SAMPLE VIN) for SIMULATED mode only
+#include "view.hpp"
+
+#include <algorithm>
+#include <cinttypes>
+#include <new>
+#include "esp_app_desc.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "nvs.h"
+#include "sdkconfig.h"
+
+static_assert(__cplusplus == 201703L, "Graphite firmware requires C++17");
+static_assert(LVGL_VERSION_MAJOR == 9 && LVGL_VERSION_MINOR == 4 && LVGL_VERSION_PATCH == 0,
+              "Preserve accepted LVGL 9.4.0");
+static_assert(CONFIG_ESP_REV_MIN_FULL == 301 && CONFIG_ESP_REV_MAX_FULL == 399,
+              "Preserve accepted P4 revision range");
+
+namespace {
+constexpr char kTag[] = "brvd_ux5";
+constexpr std::uint32_t kInternal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+constexpr std::uint32_t kExternal = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+
+struct Firmware {
+    brvd::display::Board board;
+    brvd::EspClock clock;
+    brvd::bluetooth::SimulatedTransport simulated_link;
+    brvd::bluetooth::GraphiteBluetoothView bluetooth{
+        brvd_ble_discovery(), brvd_ble_gatt_transport(), simulated_link, &brvd_ble_peer_store()};
+    brvd::bluetooth::LivePoller poller{clock, brvd_ble_obd_transport()};
+    brvd::TripAccumulator trip;
+    brvd::gfx::Model model;
+    brvd::ui::Frames frames;
+    brvd::ScenarioResult result;
+    brvd::Snapshot demo;                       // synthetic extended channels, overlaid only in SIMULATED mode
+    brvd::gfx::View* view{};
+    lv_obj_t* main_screen{};
+    lv_display_t* display{};
+    void* pixels{};
+    std::size_t scenario{}, index{};
+    std::uint32_t last_step{}, last_live_render{}, last_live_log{}, last_heartbeat{};
+    std::uint32_t updates{}, unchanged{}, presses{}, releases{};
+    brvd::display::Touch last_touch{};
+    std::int64_t pending_update{}, present_us{}, max_present_us{}, data_to_present_us{}, max_latency_us{};
+    std::int64_t update_us{}, refresh_us{};
+    std::uint32_t dirty_pixels{};
+    bool backlight_ready{};
+    bool live_mode{};
+    bool alerts_dirty{};                       // alert settings changed; flushed to NVS after a quiet period
+    std::uint32_t alerts_changed_at{};
+    std::uint8_t brightness{brvd::gfx::View::kDefaultBrightness};
+    bool brightness_dirty{};
+    std::uint32_t brightness_changed_at{};
+};
+
+std::uint32_t ticks() { return static_cast<std::uint32_t>(esp_timer_get_time() / 1000); }
+
+// Speed/RPM alert settings (contract section 10). One small blob; anything unreadable falls back to the defaults.
+constexpr char kAlertNamespace[] = "brvd_ux5";
+constexpr char kAlertKey[] = "alerts";
+constexpr char kBrightnessKey[] = "bright";
+constexpr std::uint32_t kAlertFlushMs = 2000;           // debounce stepper taps so flash is written once per edit session
+
+std::uint8_t load_brightness() {
+    std::uint8_t value = brvd::gfx::View::kDefaultBrightness;
+    nvs_handle_t handle{};
+    if (nvs_open(kAlertNamespace, NVS_READONLY, &handle) != ESP_OK) return value;
+    std::uint8_t stored{};
+    if (nvs_get_u8(handle, kBrightnessKey, &stored) == ESP_OK) {
+        const int clamped = std::clamp<int>(stored, brvd::gfx::View::kMinBrightness, brvd::gfx::View::kMaxBrightness);
+        value = static_cast<std::uint8_t>((clamped / brvd::gfx::View::kBrightnessStep) * brvd::gfx::View::kBrightnessStep);
+        if (value < brvd::gfx::View::kMinBrightness) value = brvd::gfx::View::kMinBrightness;
+    }
+    nvs_close(handle);
+    return value;
+}
+void save_brightness(std::uint8_t percent) {
+    nvs_handle_t handle{};
+    esp_err_t err = nvs_open(kAlertNamespace, NVS_READWRITE, &handle);
+    if (err == ESP_OK) {
+        err = nvs_set_u8(handle, kBrightnessKey, percent);
+        if (err == ESP_OK) err = nvs_commit(handle);
+        nvs_close(handle);
+    }
+    if (err == ESP_OK) ESP_LOGI(kTag, "Brightness saved percent=%u", static_cast<unsigned>(percent));
+    else ESP_LOGW(kTag, "Brightness save failed err=0x%x", static_cast<unsigned>(err));
+}
+
+brvd::gfx::AlertConfig load_alerts() {
+    brvd::gfx::AlertConfig config;
+    nvs_handle_t handle{};
+    if (nvs_open(kAlertNamespace, NVS_READONLY, &handle) != ESP_OK) return config;
+    std::size_t size = sizeof config;
+    brvd::gfx::AlertConfig stored;
+    if (nvs_get_blob(handle, kAlertKey, &stored, &size) == ESP_OK && size == sizeof stored) config = brvd::gfx::sanitize(stored);
+    nvs_close(handle);
+    return config;
+}
+void save_alerts(const brvd::gfx::AlertConfig& config) {
+    nvs_handle_t handle{};
+    esp_err_t err = nvs_open(kAlertNamespace, NVS_READWRITE, &handle);
+    if (err == ESP_OK) {
+        err = nvs_set_blob(handle, kAlertKey, &config, sizeof config);
+        if (err == ESP_OK) err = nvs_commit(handle);
+        nvs_close(handle);
+    }
+    if (err == ESP_OK) ESP_LOGI(kTag, "Alert settings saved enabled=%d limit=%u amber=%u red=%u cold=%d", config.enabled,
+                                static_cast<unsigned>(config.speed_limit_kmh), static_cast<unsigned>(config.rpm_caution),
+                                static_cast<unsigned>(config.rpm_alarm), config.cold_rule);
+    else ESP_LOGW(kTag, "Alert settings save failed err=0x%x", static_cast<unsigned>(err));
+}
+
+void flush(lv_display_t* display, const lv_area_t* area, std::uint8_t*) {
+    auto* state = static_cast<Firmware*>(lv_display_get_user_data(display));
+    state->dirty_pixels += static_cast<std::uint32_t>(lv_area_get_width(area) * lv_area_get_height(area));
+    if (lv_display_flush_is_last(display)) {
+        const auto start = esp_timer_get_time();
+        // DIRECT mode renders only invalidated regions into the retained full buffer.
+        // Present the complete retained image once per batch through the accepted
+        // double-framebuffer/software-rotation path; no whole-screen invalidation.
+        ESP_ERROR_CHECK(state->board.present(state->pixels));
+        state->present_us = esp_timer_get_time() - start;
+        state->max_present_us = std::max(state->max_present_us, state->present_us);
+        if (state->pending_update) {
+            state->data_to_present_us = esp_timer_get_time() - state->pending_update;
+            state->max_latency_us = std::max(state->max_latency_us, state->data_to_present_us);
+            state->pending_update = 0;
+        }
+        if (!state->backlight_ready) {
+            ESP_ERROR_CHECK(state->board.backlight(state->brightness));
+            state->backlight_ready = true;
+            ESP_LOGI(kTag, "Backlight ready (%u%%) after first Graphite frame",
+                     static_cast<unsigned>(state->brightness));
+        }
+    }
+    lv_display_flush_ready(display);
+}
+
+void read_touch(lv_indev_t* input, lv_indev_data_t* data) {
+    auto* state = static_cast<Firmware*>(lv_indev_get_user_data(input));
+    brvd::display::Touch sample;
+    ESP_ERROR_CHECK(state->board.read_touch(sample));
+    data->state = sample.pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    data->point.x = sample.pressed ? sample.x : state->last_touch.x;
+    data->point.y = sample.pressed ? sample.y : state->last_touch.y;
+    if (sample.pressed != state->last_touch.pressed) {
+        if (sample.pressed) ++state->presses;
+        else ++state->releases;
+        ESP_LOGI(kTag, "Touch %s logical=%" PRId32 ",%" PRId32 "",
+                 sample.pressed ? "PRESS" : "RELEASE", static_cast<std::int32_t>(data->point.x),
+                 static_cast<std::int32_t>(data->point.y));
+    }
+    sample.x = static_cast<std::uint16_t>(data->point.x);
+    sample.y = static_cast<std::uint16_t>(data->point.y);
+    state->last_touch = sample;
+}
+
+void select_scenario(Firmware& state, std::size_t selected) {
+    ESP_ERROR_CHECK(brvd::ui::collect_scenario(selected, state.frames, state.result) ? ESP_OK : ESP_ERR_INVALID_STATE);
+    state.scenario = selected;
+    state.index = 0;
+    state.trip.reset();                       // simulated clock restarts with each scenario
+    ESP_LOGI(kTag, "Scenario %.*s verified signature=%" PRIu64 " frames=%zu checks=%u source=SIMULATED",
+             static_cast<int>(brvd::kScenarioIds[selected].size()), brvd::kScenarioIds[selected].data(),
+             state.result.signature, state.frames.count, state.result.checks);
+}
+
+void render_snapshot(Firmware& state, const brvd::Snapshot& snapshot, bool force_refresh) {
+    const auto previous_frames = state.board.frames();
+    state.dirty_pixels = 0;
+    state.pending_update = esp_timer_get_time();
+    state.trip.update(snapshot);
+    state.model = brvd::gfx::present(snapshot, state.trip.summary());
+    state.view->update(state.model);
+    state.bluetooth.set_badges(state.model.source_badge, state.model.ble_badge, state.model.obd_badge);
+    state.update_us = esp_timer_get_time() - state.pending_update;
+    if (force_refresh || lv_screen_active() == state.main_screen) {
+        const auto refresh_start = esp_timer_get_time();
+        lv_refr_now(state.display);
+        state.refresh_us = esp_timer_get_time() - refresh_start;
+    } else {
+        state.pending_update = 0;
+    }
+    if (state.board.frames() == previous_frames) { ++state.unchanged; state.pending_update = 0; }
+    ++state.updates;
+}
+
+// SIMULATED source only: the scenario frames carry the 5 core signals, so the remaining catalog channels, readiness
+// and the synthetic SAMPLE VIN come from a fixed fixture to make every page reviewable. Never used for LIVE data.
+void overlay_demo(const Firmware& state, brvd::Snapshot& snapshot) {
+    for (std::size_t i = 0; i < brvd::kChannelCount; ++i)
+        if (brvd::channel_info(static_cast<brvd::Ch>(i)).tier != brvd::Tier::Core)
+            snapshot.channels[i] = state.demo.channels[i];
+    snapshot.support = state.demo.support;
+    snapshot.support_validity = state.demo.support_validity;
+    snapshot.readiness_since_clear = state.demo.readiness_since_clear;
+    snapshot.readiness_this_cycle = state.demo.readiness_this_cycle;
+    snapshot.vin = state.demo.vin;
+}
+
+void update_view(Firmware& state) {
+    const auto& frame = state.frames.values[state.index];
+    auto snapshot = frame.snapshot;
+    overlay_demo(state, snapshot);
+    render_snapshot(state, snapshot, true);
+    ESP_LOGI(kTag, "SIM %.*s step=%zu fake_ms=%" PRIu64 " event=%s speed=%s rpm=%s coolant=%s voltage=%s",
+             static_cast<int>(brvd::kScenarioIds[state.scenario].size()), brvd::kScenarioIds[state.scenario].data(),
+             state.index, frame.snapshot.timestamp, frame.event.data(), state.model.speed.text.data(),
+             state.model.rpm.text.data(), state.model.coolant.text.data(), state.model.voltage.text.data());
+}
+
+void update_live_view(Firmware& state, std::uint32_t now, bool log_now) {
+    const auto snapshot = state.poller.snapshot();
+    render_snapshot(state, snapshot, false);
+    if (log_now || now - state.last_live_log >= 1000) {
+        state.last_live_log = now;
+        const auto& m = state.model;
+        // The VIN is never logged; only its read state is.
+        ESP_LOGI(kTag,
+                 "LIVE conn=%s ecu=%s cpid=0x%02x ok=%" PRIu32 " err=%" PRIu32 " xok=%" PRIu32 " xerr=%" PRIu32
+                 " disc=%s xpids=%zu vin=%s speed=%s/%s rpm=%s/%s coolant=%s/%s load=%s/%s voltage=%s/%s",
+                 snapshot.connection == brvd::Connection::Connected ? "ON" : "OFF",
+                 state.poller.ecu_online() ? "ON" : "OFF",
+                 static_cast<unsigned>(state.poller.coolant_pid()),
+                 state.poller.completed_polls(), state.poller.error_polls(),
+                 state.poller.extra_polls(), state.poller.extra_errors(),
+                 state.poller.discovery_done() ? "DONE" : "RUN", state.poller.extended_pid_count(),
+                 m.vin.current ? "READ" : "NOT_READ",
+                 m.speed.text.data(), m.speed.state, m.rpm.text.data(), m.rpm.state,
+                 m.coolant.text.data(), m.coolant.state, m.load.text.data(), m.load.state,
+                 m.voltage.text.data(), m.voltage.state);
+    }
+}
+
+void heartbeat(Firmware& state) {
+    lv_mem_monitor_t memory{};
+    lv_mem_monitor(&memory);
+    ESP_LOGI(kTag, "Heartbeat uptime=%" PRIu32 "s mode=%s polls=%" PRIu32 "/%" PRIu32 " frames=%" PRIu32
+             " updates=%" PRIu32 " unchanged=%" PRIu32 " heap_I=%zu heap_E=%zu min_I=%zu min_E=%zu lvgl_free=%zu objects=%u",
+             ticks() / 1000, state.live_mode ? "LIVE" : "SIM",
+             state.poller.completed_polls(), state.poller.error_polls(),
+             state.board.frames(), state.updates, state.unchanged,
+             heap_caps_get_free_size(kInternal), heap_caps_get_free_size(kExternal),
+             heap_caps_get_minimum_free_size(kInternal), heap_caps_get_minimum_free_size(kExternal),
+             memory.free_size, state.view->object_count());
+    ESP_LOGI(kTag, "Timing_us update=%" PRId64 " refresh_including_present=%" PRId64
+             " present=%" PRId64 " max_present=%" PRId64 " data_to_present=%" PRId64
+             " max_latency=%" PRId64 " dirty_pixels=%" PRIu32 " touches=%" PRIu32 "/%" PRIu32,
+             state.update_us, state.refresh_us, state.present_us, state.max_present_us,
+             state.data_to_present_us, state.max_latency_us, state.dirty_pixels, state.presses, state.releases);
+}
+}
+
+extern "C" void app_main() {
+    ESP_LOGI(kTag, "BRVD UX5 GRAPHITE_AUTOMOTIVE firmware=%s IDF=%s",
+             esp_app_get_description()->version, esp_app_get_description()->idf_ver);
+    ESP_LOGI(kTag, "800x480 RGB565; Graphite UI + NVS saved-peer auto-reconnect + LIVE OBD extended poller");
+    (void)brvd_ble_init_nvs();
+    (void)brvd::log::init();
+    auto* state = new (std::nothrow) Firmware;
+    ESP_ERROR_CHECK(state ? ESP_OK : ESP_ERR_NO_MEM);
+    ESP_ERROR_CHECK(state->board.initialize());
+    state->pixels = heap_caps_aligned_calloc(64, 1, brvd::display::kFrameBytes, kExternal);
+    ESP_ERROR_CHECK(state->pixels ? ESP_OK : ESP_ERR_NO_MEM);
+    brvd::display::Touch initial;
+    ESP_ERROR_CHECK(state->board.read_touch(initial));
+    lv_init();
+    lv_tick_set_cb(ticks);
+    state->display = lv_display_create(brvd::display::kWidth, brvd::display::kHeight);
+    ESP_ERROR_CHECK(state->display ? ESP_OK : ESP_ERR_NO_MEM);
+    lv_display_set_color_format(state->display, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_buffers(state->display, state->pixels, nullptr, brvd::display::kFrameBytes,
+                           LV_DISPLAY_RENDER_MODE_DIRECT);
+    lv_display_set_user_data(state->display, state);
+    lv_display_set_flush_cb(state->display, flush);
+    state->main_screen = lv_screen_active();
+    state->view = new (std::nothrow) brvd::gfx::View(state->main_screen);
+    ESP_ERROR_CHECK(state->view ? ESP_OK : ESP_ERR_NO_MEM);
+    state->view->set_storage_text(brvd::log::state_label());
+    state->view->set_alerts(load_alerts());
+    state->view->on_alerts_changed([](void* context, const brvd::gfx::AlertConfig&) {
+        auto* firmware = static_cast<Firmware*>(context);
+        firmware->alerts_dirty = true; firmware->alerts_changed_at = ticks();
+    }, state);
+    state->brightness = load_brightness();
+    state->view->set_brightness(state->brightness);
+    state->view->on_brightness_changed([](void* context, std::uint8_t percent) {
+        auto* firmware = static_cast<Firmware*>(context);
+        firmware->brightness = percent;
+        (void)firmware->board.backlight(percent);
+        firmware->brightness_dirty = true;
+        firmware->brightness_changed_at = ticks();
+    }, state);
+    state->demo = brvd::desktop::make_scene(brvd::desktop::SceneKind::Normal, false).snapshot;
+    select_scenario(*state, 0);
+    if (state->bluetooth.has_saved_peer()) {
+        state->live_mode = true;
+        render_snapshot(*state, state->poller.snapshot(), true);
+        ESP_LOGI(kTag, "Saved BLE peer loaded from NVS; booting Graphite UI in LIVE standby");
+    } else {
+        update_view(*state);
+    }
+    ESP_ERROR_CHECK(state->view->bounds_ok() ? ESP_OK : ESP_ERR_INVALID_SIZE);
+    // Bluetooth manager is reached from Settings; no entry button on the main screen.
+    state->bluetooth.mount(state->main_screen);
+    state->bluetooth.set_badges(state->model.source_badge, state->model.ble_badge, state->model.obd_badge);
+    state->view->on_bluetooth([](void* context) {
+        auto* firmware = static_cast<Firmware*>(context);
+        firmware->bluetooth.open(firmware->view->theme());
+    }, state);
+    auto* input = lv_indev_create();
+    ESP_ERROR_CHECK(input ? ESP_OK : ESP_ERR_NO_MEM);
+    lv_indev_set_type(input, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_display(input, state->display);
+    lv_indev_set_user_data(input, state);
+    lv_indev_set_read_cb(input, read_touch);
+    state->last_step = state->last_live_render = state->last_live_log = state->last_heartbeat = ticks();
+    ESP_LOGI(kTag, "GRAPHITE_READY LVGL=9.4.0 GT911=0x%02x; mode=%s objects=%u",
+             state->board.touch_address(), state->live_mode ? "LIVE_STANDBY" : "SIMULATED",
+             state->view->object_count());
+    if (!brvd_ble_start()) {
+        ESP_LOGE(kTag, "BLE task creation failed; Graphite UI remains active");
+    }
+
+    for (;;) {
+        const auto now = ticks();
+        state->bluetooth.update(now);
+
+        const bool sim_selected = state->bluetooth.simulated_mode();
+        const bool link_ready = !sim_selected && brvd_ble_obd_transport().connected();
+        const auto elm_info = link_ready ? brvd_ble_elm_info() : brvd::bluetooth::ElmInitInfo{};
+        const bool poll_changed = state->poller.step(link_ready, elm_info);
+
+        if (sim_selected && state->live_mode) {
+            state->live_mode = false;
+            state->trip.reset();
+            update_view(*state);
+            state->last_step = now;
+        } else if (link_ready && !state->live_mode) {
+            state->live_mode = true;
+            state->trip.reset();              // new live session: trip starts from this link
+            update_live_view(*state, now, true);
+            state->last_live_render = now;
+        }
+
+        if (state->live_mode) {
+            if (poll_changed || now - state->last_live_render >= 200) {
+                update_live_view(*state, now, poll_changed && !link_ready);
+                state->last_live_render = now;
+            }
+        } else if (now - state->last_step >= 500) {
+            if (state->index + 1 < state->frames.count) ++state->index;
+            else select_scenario(*state, (state->scenario + 1) % brvd::kScenarioIds.size());
+            update_view(*state);
+            state->last_step = now;
+        }
+
+        if (state->alerts_dirty && now - state->alerts_changed_at >= kAlertFlushMs) {
+            state->alerts_dirty = false;
+            save_alerts(state->view->alerts());
+        }
+        if (state->brightness_dirty && now - state->brightness_changed_at >= kAlertFlushMs) {
+            state->brightness_dirty = false;
+            save_brightness(state->brightness);
+        }
+        if (now - state->last_heartbeat >= 5000) {
+            state->view->set_storage_text(brvd::log::state_label());
+            heartbeat(*state);
+            state->last_heartbeat = now;
+        }
+        const auto delay = std::clamp<std::uint32_t>(lv_timer_handler(), 5, 20);
+        vTaskDelay(pdMS_TO_TICKS(delay));
+    }
+}

@@ -1,0 +1,719 @@
+#include "view.hpp"
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+LV_FONT_DECLARE(brvd_bold_14)
+LV_FONT_DECLARE(brvd_bold_16)
+LV_FONT_DECLARE(brvd_bold_22)
+LV_FONT_DECLARE(brvd_bold_28)
+LV_FONT_DECLARE(brvd_bold_88)
+LV_IMAGE_DECLARE(brvd_car_photo);
+namespace brvd::gfx {
+namespace {
+constexpr const char* kPageNames[] = {"Drive", "My Vehicle", "Journeys", "Health", "Settings"};
+lv_color_t color(unsigned hex) { return lv_color_hex(hex); }
+constexpr int kAlertPage = static_cast<int>(Page::Count);          // pseudo page id for the Alerts panel labels
+constexpr int kTrackX = 216, kTrackY = 304, kTrackW = 368;         // RPM track on the Drive page (mid + 28, top + 292)
+Tone level_tone(Level level, Tone base) noexcept { return level == Level::Alarm ? Tone::Danger : level == Level::Caution ? Tone::Warn : base; }
+bool abnormal(const Field& field) {
+    return !field.current && (std::strcmp(field.state, "STALE") == 0 || std::strcmp(field.state, "INVALID") == 0 ||
+                              std::strcmp(field.state, "TIMEOUT") == 0 || std::strcmp(field.state, "UNSUPPORTED") == 0);
+}
+void set_text(lv_obj_t* object, const char* value) {
+    if (std::strcmp(lv_label_get_text(object), value) != 0) lv_label_set_text(object, value);
+}
+}
+
+lv_obj_t* View::text(lv_obj_t* parent, int page, const char* value, const lv_font_t* font, lv_style_t* style,
+                     int x, int y, int w, int h, lv_text_align_t align) {
+    auto* label = lv_label_create(parent);
+    lv_label_set_text(label, value);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_CLIP);
+    lv_obj_set_pos(label, x, y); lv_obj_set_size(label, w, h);
+    lv_obj_set_style_text_font(label, font, 0);
+    lv_obj_set_style_text_align(label, align, 0);
+    lv_obj_add_style(label, style, 0);
+    labels_.push_back({label, x, y + (page >= 0 ? kHeader : 0), w, h, page});
+    return label;
+}
+lv_obj_t* View::box(lv_obj_t* parent, int x, int y, int w, int h, lv_style_t* style) {
+    auto* object = lv_obj_create(parent);
+    lv_obj_remove_style_all(object);
+    lv_obj_set_pos(object, x, y); lv_obj_set_size(object, w, h);
+    lv_obj_add_style(object, style, 0);
+    lv_obj_remove_flag(object, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(object, LV_OBJ_FLAG_SCROLLABLE);
+    return object;
+}
+lv_obj_t* View::card(lv_obj_t* parent, int x, int y, int w, int h) { return box(parent, x, y, w, h, &st_card_); }
+View::Metric View::metric(lv_obj_t* parent, int page, int x, int y, int w, int h, const char* name, const char* unit,
+                          bool with_bar) {
+    card(parent, x, y, w, h);
+    const bool tall = h >= 100;
+    const int pad = w <= 170 ? 10 : 12;
+    const int unit_w = w <= 170 ? 32 : 44;
+    text(parent, page, name, &brvd_bold_14, &st_muted_, x + pad, y + 8, w - 2 * pad - unit_w, 18);
+    if (unit && *unit) text(parent, page, unit, &brvd_bold_14, &st_muted_, x + w - pad - unit_w, y + 8, unit_w, 18, LV_TEXT_ALIGN_RIGHT);
+    Metric m;
+    m.value = text(parent, page, "--", &brvd_bold_28, &st_txt_, x + pad, y + (tall ? 30 : 26), w - 2 * pad, 34);
+    if (tall) {
+        m.tag = text(parent, page, "", &brvd_bold_14, &st_warn_, x + pad, y + 68, w - 2 * pad, 18, LV_TEXT_ALIGN_LEFT);
+    } else {
+        m.tag = text(parent, page, "", &brvd_bold_14, &st_warn_, x + w - 12 - 126, y + 36, 126, 16, LV_TEXT_ALIGN_RIGHT);
+    }
+    if (with_bar) {
+        m.bar_w = w - 2 * pad;
+        box(parent, x + pad, y + h - 16, m.bar_w, 6, &st_track_);
+        m.bar = box(parent, x + pad, y + h - 16, 0, 6, &st_fill_);
+    }
+    return m;
+}
+
+View::View(lv_obj_t* screen) : screen_(screen) {
+    labels_.reserve(160);
+    for (auto* style : {&st_bg_, &st_card_, &st_hero_card_, &st_line_, &st_txt_, &st_muted_, &st_accent_, &st_warn_,
+                        &st_track_, &st_fill_, &st_nav_idle_, &st_nav_on_, &st_backing_, &st_dot_, &st_button_})
+        lv_style_init(style);
+    lv_style_set_bg_opa(&st_bg_, LV_OPA_COVER);
+    lv_style_set_bg_opa(&st_card_, LV_OPA_COVER); lv_style_set_border_width(&st_card_, 1); lv_style_set_radius(&st_card_, kCardRadius);
+    lv_style_set_bg_opa(&st_hero_card_, LV_OPA_COVER); lv_style_set_border_width(&st_hero_card_, 1); lv_style_set_radius(&st_hero_card_, kCardRadius);
+    lv_style_set_bg_opa(&st_line_, LV_OPA_COVER);
+    lv_style_set_bg_opa(&st_track_, LV_OPA_COVER); lv_style_set_radius(&st_track_, 4);
+    lv_style_set_bg_opa(&st_fill_, LV_OPA_COVER); lv_style_set_radius(&st_fill_, 4);
+    lv_style_set_bg_opa(&st_nav_idle_, LV_OPA_TRANSP); lv_style_set_radius(&st_nav_idle_, 8);
+    lv_style_set_bg_opa(&st_nav_on_, LV_OPA_COVER);
+    lv_style_set_bg_opa(&st_backing_, LV_OPA_COVER); lv_style_set_radius(&st_backing_, 10);
+    lv_style_set_bg_opa(&st_dot_, LV_OPA_COVER); lv_style_set_radius(&st_dot_, LV_RADIUS_CIRCLE);
+    lv_style_set_bg_opa(&st_button_, LV_OPA_COVER); lv_style_set_radius(&st_button_, 8); lv_style_set_border_width(&st_button_, 1);
+
+    lv_obj_add_style(screen_, &st_bg_, 0);
+    root_ = lv_obj_create(screen_);
+    lv_obj_remove_style_all(root_);
+    lv_obj_set_pos(root_, 0, 0); lv_obj_set_size(root_, 800, 480);
+    lv_obj_add_style(root_, &st_bg_, 0);
+    lv_obj_remove_flag(root_, LV_OBJ_FLAG_SCROLLABLE);
+    build_header();
+    for (std::size_t i = 0; i < pages_.size(); ++i) {
+        pages_[i] = lv_obj_create(root_);
+        lv_obj_remove_style_all(pages_[i]);
+        lv_obj_set_pos(pages_[i], 0, kHeader); lv_obj_set_size(pages_[i], 800, kContent);
+        lv_obj_remove_flag(pages_[i], LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_remove_flag(pages_[i], LV_OBJ_FLAG_CLICKABLE);
+    }
+    build_drive(pages_[0]); build_vehicle(pages_[1]); build_journeys(pages_[2]);
+    build_health(pages_[3]); build_settings(pages_[4]);
+    build_nav();
+    // Stop gesture bubbling at root_ so LV_EVENT_GESTURE lands here instead of escaping to screen_/NULL.
+    // Also track press/drag displacement directly so GT911 duplicate polls never reset mid-swipe.
+    lv_obj_remove_flag(root_, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_event_cb(root_, gesture_event, LV_EVENT_GESTURE, this);
+    lv_obj_add_event_cb(root_, swipe_event, LV_EVENT_PRESSED, this);
+    lv_obj_add_event_cb(root_, swipe_event, LV_EVENT_PRESSING, this);
+    lv_obj_add_event_cb(root_, swipe_event, LV_EVENT_RELEASED, this);
+    apply_palette();
+    set_page(Page::Drive);
+    update(Model{});
+}
+View::~View() {
+    if (root_) lv_obj_delete(root_);
+    for (auto* style : {&st_bg_, &st_card_, &st_hero_card_, &st_line_, &st_txt_, &st_muted_, &st_accent_, &st_warn_,
+                        &st_track_, &st_fill_, &st_nav_idle_, &st_nav_on_, &st_backing_, &st_dot_, &st_button_})
+        lv_style_reset(style);
+}
+
+void View::build_header() {
+    box(root_, 0, 47, 800, 1, &st_line_);
+    text(root_, -1, "BRVD", &brvd_bold_16, &st_txt_, 16, 14, 52, 20);
+    box(root_, 68, 20, 8, 8, &st_dot_);
+    text(root_, -1, "HONDA BR-V", &brvd_bold_14, &st_muted_, 92, 16, 130, 18);
+    source_badge_ = text(root_, -1, "SIMULATED", &brvd_bold_14, &st_accent_, 400, 16, 140, 18, LV_TEXT_ALIGN_RIGHT);
+    ble_badge_ = text(root_, -1, "BLE OFF", &brvd_bold_14, &st_muted_, 552, 16, 100, 18, LV_TEXT_ALIGN_RIGHT);
+    obd_badge_ = text(root_, -1, "OBD MOCK", &brvd_bold_14, &st_muted_, 664, 16, 120, 18, LV_TEXT_ALIGN_RIGHT);
+}
+void View::build_nav() {
+    box(root_, 0, kHeader + kContent, 800, 1, &st_line_);
+    for (std::size_t i = 0; i < nav_.size(); ++i) {
+        const int x = 16 + static_cast<int>(i) * 155, y = kHeader + kContent + 6;
+        auto* button = lv_obj_create(root_);
+        lv_obj_remove_style_all(button);
+        lv_obj_set_pos(button, x, y); lv_obj_set_size(button, 147, 48);
+        lv_obj_add_style(button, &st_nav_idle_, 0);
+        lv_obj_add_style(button, &st_nav_on_, LV_STATE_CHECKED);
+        lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(button, LV_OBJ_FLAG_SCROLLABLE);
+        nav_context_[i] = {this, static_cast<int>(i)};
+        lv_obj_add_event_cb(button, nav_event, LV_EVENT_CLICKED, &nav_context_[i]);
+        nav_[i] = button;
+        // Label is a child so it inherits the button's state colour; absolute box is recorded for bounds.
+        auto* label = lv_label_create(button);
+        lv_label_set_text(label, kPageNames[i]);
+        lv_label_set_long_mode(label, LV_LABEL_LONG_CLIP);
+        lv_obj_set_pos(label, 0, 14); lv_obj_set_size(label, 147, 20);
+        lv_obj_set_style_text_font(label, &brvd_bold_16, 0);
+        lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+        labels_.push_back({label, x, y + 14, 147, 20, -1});
+    }
+}
+
+void View::build_drive(lv_obj_t* p) {
+    constexpr int pg = 0;
+    const int left = 16, mid = 188, right = 624, top = 12, side_w = 160, side_h = 109, hero_w = 424, hero_h = 347;
+    coolant_ = metric(p, pg, left, top, side_w, side_h, "COOLANT", "\xC2\xB0" "C", true);
+    voltage_ = metric(p, pg, left, top + 119, side_w, side_h, "ECU VOLTAGE", "V", true);
+    load_ = metric(p, pg, left, top + 238, side_w, side_h, "ENGINE LOAD", "%", true);
+    trip_ = metric(p, pg, right, top, side_w, side_h, "TRIP", "km");
+    drive_time_ = metric(p, pg, right, top + 119, side_w, side_h, "DRIVE TIME", "");
+    fuel_rate_ = metric(p, pg, right, top + 238, side_w, side_h, "FUEL (EST.)", "L/h");
+
+    // Hero speedometer card: 270 degree dial (135..405 deg, 0..200 km/h) + RPM bar below.
+    box(p, mid, top, hero_w, hero_h, &st_hero_card_);
+    text(p, pg, "VEHICLE SPEED", &brvd_bold_14, &st_muted_, mid + 14, top + 10, 130, 18);
+    speed_tag_ = text(p, pg, "", &brvd_bold_14, &st_warn_, mid + hero_w - 14 - 130, top + 10, 130, 18, LV_TEXT_ALIGN_RIGHT);
+
+    const int cx = mid + hero_w / 2, cy = top + 152;
+    speed_arc_ = lv_arc_create(p);
+    lv_obj_set_pos(speed_arc_, cx - 132, cy - 132);
+    lv_obj_set_size(speed_arc_, 264, 264);
+    lv_arc_set_rotation(speed_arc_, 135);
+    lv_arc_set_bg_angles(speed_arc_, 0, 270);
+    lv_arc_set_range(speed_arc_, 0, 10000);
+    lv_arc_set_value(speed_arc_, 0);
+    lv_obj_remove_style(speed_arc_, nullptr, LV_PART_KNOB);
+    lv_obj_remove_flag(speed_arc_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_arc_width(speed_arc_, 12, LV_PART_MAIN);
+    lv_obj_set_style_arc_rounded(speed_arc_, true, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(speed_arc_, 12, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(speed_arc_, true, LV_PART_INDICATOR);
+
+    speed_scale_ = lv_scale_create(p);
+    lv_obj_set_pos(speed_scale_, cx - 116, cy - 116);
+    lv_obj_set_size(speed_scale_, 232, 232);
+    lv_scale_set_mode(speed_scale_, LV_SCALE_MODE_ROUND_INNER);
+    lv_scale_set_rotation(speed_scale_, 135);
+    lv_scale_set_angle_range(speed_scale_, 270);
+    lv_scale_set_range(speed_scale_, 0, 200);
+    lv_scale_set_total_tick_count(speed_scale_, 11);
+    lv_scale_set_major_tick_every(speed_scale_, 2);
+    lv_scale_set_label_show(speed_scale_, true);
+    lv_obj_remove_flag(speed_scale_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_arc_opa(speed_scale_, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_length(speed_scale_, 6, LV_PART_ITEMS);
+    lv_obj_set_style_line_width(speed_scale_, 1, LV_PART_ITEMS);
+    lv_obj_set_style_length(speed_scale_, 10, LV_PART_INDICATOR);
+    lv_obj_set_style_line_width(speed_scale_, 2, LV_PART_INDICATOR);
+    lv_obj_set_style_text_font(speed_scale_, &brvd_bold_14, LV_PART_INDICATOR);
+    lv_obj_set_style_pad_radial(speed_scale_, 4, LV_PART_INDICATOR);
+
+    speed_ = text(p, pg, "--", &brvd_bold_88, &st_txt_, cx - 90, cy - 40, 180, 72, LV_TEXT_ALIGN_CENTER);
+    text(p, pg, "km/h", &brvd_bold_16, &st_muted_, cx - 60, cy + 38, 120, 22, LV_TEXT_ALIGN_CENTER);
+    rpm_tag_ = text(p, pg, "", &brvd_bold_14, &st_warn_, cx - 80, top + 266, 160, 18, LV_TEXT_ALIGN_CENTER);
+
+    const int bar_x = mid + 28, bar_y = top + 292, bar_w = hero_w - 56;
+    box(p, bar_x, bar_y, bar_w, 8, &st_track_);
+    rpm_fill_ = box(p, bar_x, bar_y, 0, 8, &st_fill_);
+    zone_caution_ = box(p, bar_x, bar_y + 11, 0, 4, &st_line_);     // threshold zones under the bar (positions set in update)
+    zone_alarm_ = box(p, bar_x, bar_y + 11, 0, 4, &st_line_);
+    limit_ = text(p, pg, "LIMIT 80", &brvd_bold_14, &st_muted_, mid + 14, top + 30, 110, 16);
+    text(p, pg, "0", &brvd_bold_14, &st_muted_, bar_x, bar_y + 16, 32, 18);
+    text(p, pg, "8K", &brvd_bold_14, &st_muted_, bar_x + bar_w - 32, bar_y + 16, 32, 18, LV_TEXT_ALIGN_RIGHT);
+    rpm_ = text(p, pg, "--", &brvd_bold_22, &st_accent_, cx - 120, bar_y + 14, 120, 26, LV_TEXT_ALIGN_RIGHT);
+    text(p, pg, "RPM", &brvd_bold_16, &st_muted_, cx + 8, bar_y + 18, 52, 20);
+}
+
+void View::build_vehicle(lv_obj_t* p) {
+    constexpr int pg = 1;
+    text(p, pg, "My Vehicle", &brvd_bold_22, &st_txt_, 16, 6, 300, 26);
+    card(p, 16, 40, 384, 320);
+    text(p, pg, "VEHICLE PROFILE", &brvd_bold_14, &st_muted_, 30, 50, 200, 16);
+    text(p, pg, "Honda BR-V", &brvd_bold_22, &st_txt_, 30, 68, 340, 26);
+    backing_ = box(p, 28, 102, 360, 183, &st_backing_);
+    auto* image = lv_image_create(p);
+    lv_image_set_src(image, &brvd_car_photo);
+    lv_obj_set_pos(image, 38, 108);
+    lv_obj_remove_flag(image, LV_OBJ_FLAG_CLICKABLE);
+    text(p, pg, "VIN", &brvd_bold_14, &st_muted_, 30, 296, 40, 18);
+    vin_ = text(p, pg, "--", &brvd_bold_16, &st_txt_, 72, 294, 316, 20);
+    text(p, pg, "PROFILE: OWNER-CONFIGURED", &brvd_bold_14, &st_muted_, 30, 328, 340, 16);
+    card(p, 412, 40, 372, 320);
+    for (std::size_t i = 0; i < kVehicleRows; ++i) {
+        const int y = 52 + static_cast<int>(i) * 37;
+        if (i > 0) box(p, 426, y - 3, 344, 1, &st_line_);
+        text(p, pg, kVehicleRowNames[i], &brvd_bold_16, &st_txt_, 426, y + 6, 160, 20);
+        vehicle_values_[i] = text(p, pg, "--", &brvd_bold_16, &st_txt_, 570, y + 6, 150, 20, LV_TEXT_ALIGN_RIGHT);
+        vehicle_units_[i] = text(p, pg, kVehicleRowUnits[i], &brvd_bold_14, &st_muted_, 724, y + 8, 44, 18);
+    }
+}
+
+void View::build_journeys(lv_obj_t* p) {
+    constexpr int pg = 2;
+    text(p, pg, "Journeys", &brvd_bold_22, &st_txt_, 16, 6, 300, 26);
+    distance_ = metric(p, pg, 16, 40, 248, 84, "DISTANCE", "km");
+    journey_time_ = metric(p, pg, 276, 40, 248, 84, "DRIVE TIME", "");
+    avg_speed_ = metric(p, pg, 536, 40, 248, 84, "AVG SPEED", "km/h");
+    card(p, 16, 136, 372, 224);
+    text(p, pg, "LAST 7 DAYS", &brvd_bold_14, &st_muted_, 30, 148, 200, 16);
+    for (int i = 0; i < 7; ++i) box(p, 36 + i * 48, 240, 32, 4, &st_track_);
+    text(p, pg, "NO HISTORY", &brvd_bold_16, &st_warn_, 30, 262, 344, 20, LV_TEXT_ALIGN_CENTER);
+    text(p, pg, "Storage not connected, time unverified", &brvd_bold_14, &st_muted_, 30, 288, 344, 16, LV_TEXT_ALIGN_CENTER);
+    card(p, 400, 136, 384, 224);
+    text(p, pg, "THIS TRIP (SINCE POWER-ON)", &brvd_bold_14, &st_muted_, 414, 148, 340, 16);
+    const char* names[] = {"Fuel used (EST.)", "Avg consumption (EST.)", "Moving time"};
+    const char* units[] = {"L", "L/100km", ""};
+    lv_obj_t** targets[] = {&fuel_used_, &avg_consumption_, &moving_time_};
+    for (int i = 0; i < 3; ++i) {
+        const int y = 176 + i * 56;
+        if (i > 0) box(p, 414, y - 4, 356, 1, &st_line_);
+        text(p, pg, names[i], &brvd_bold_16, &st_txt_, 414, y + 12, 204, 20);
+        *targets[i] = text(p, pg, "--", &brvd_bold_22, &st_txt_, 620, y + 8, 84, 28, LV_TEXT_ALIGN_RIGHT);
+        text(p, pg, units[i], &brvd_bold_14, &st_muted_, 708, y + 14, 68, 18);
+    }
+}
+
+void View::build_health(lv_obj_t* p) {
+    constexpr int pg = 3;
+    text(p, pg, "Vehicle Health", &brvd_bold_22, &st_txt_, 16, 6, 300, 26);
+    card(p, 16, 40, 250, 96);
+    text(p, pg, "MIL / DTC (READ ONLY)", &brvd_bold_14, &st_muted_, 30, 48, 220, 16);
+    mil_ = text(p, pg, "--", &brvd_bold_28, &st_txt_, 30, 66, 110, 34);
+    dtc_ = text(p, pg, "--", &brvd_bold_22, &st_txt_, 140, 70, 50, 28, LV_TEXT_ALIGN_RIGHT);
+    text(p, pg, "DTC", &brvd_bold_14, &st_muted_, 196, 76, 50, 16);
+    text(p, pg, "CODE LIST NOT IMPLEMENTED", &brvd_bold_14, &st_muted_, 30, 110, 226, 16);
+    card(p, 16, 146, 250, 214);
+    const char* names[] = {"Warm-ups since clear", "Distance since clear", "Fuel system", "Short-term trim B1", "Long-term trim B1"};
+    lv_obj_t** targets[] = {&warmups_, &dist_clear_, &fuel_system_, &stft_, &ltft_};
+    for (int i = 0; i < 5; ++i) {
+        const int y = 154 + i * 41;
+        text(p, pg, names[i], &brvd_bold_14, &st_muted_, 30, y, 224, 16);
+        *targets[i] = text(p, pg, "--", &brvd_bold_16, &st_txt_, 30, y + 17, 224, 20);
+    }
+    card(p, 278, 40, 506, 320);
+    text(p, pg, "READINESS (MODE 01, READ ONLY)", &brvd_bold_14, &st_muted_, 292, 50, 290, 16);
+    text(p, pg, "SINCE CLEAR", &brvd_bold_14, &st_muted_, 586, 50, 96, 16);
+    text(p, pg, "THIS CYCLE", &brvd_bold_14, &st_muted_, 690, 50, 88, 16);
+    for (std::size_t i = 0; i < kMonitorCount; ++i) {
+        const int y = 76 + static_cast<int>(i) * 25;
+        box(p, 292, y - 3, 478, 1, &st_line_);
+        text(p, pg, monitor_name(static_cast<Monitor>(i)), &brvd_bold_14, &st_txt_, 292, y + 2, 280, 18);
+        ready_since_[i] = text(p, pg, "--", &brvd_bold_14, &st_muted_, 586, y + 2, 96, 18);
+        ready_cycle_[i] = text(p, pg, "--", &brvd_bold_14, &st_muted_, 690, y + 2, 88, 18);
+    }
+}
+
+void View::build_settings(lv_obj_t* p) {
+    constexpr int pg = 4;
+    text(p, pg, "Settings", &brvd_bold_22, &st_txt_, 16, 6, 300, 26);
+    card(p, 16, 40, 372, 320);
+    text(p, pg, "CONNECTIVITY", &brvd_bold_14, &st_muted_, 30, 50, 200, 16);
+    const char* names[] = {"Adapter", "Bluetooth manager", "Wi-Fi", "Data source", "Speed/RPM alerts"};
+    for (int i = 0; i < 5; ++i) {
+        const int y = 76 + i * 56;
+        if (i > 0) box(p, 30, y - 6, 344, 1, &st_line_);
+        text(p, pg, names[i], &brvd_bold_16, &st_txt_, 30, y + 12, 170, 20);
+    }
+    text(p, pg, "Vgate iCar Pro BLE", &brvd_bold_14, &st_muted_, 204, 76 + 14, 170, 18, LV_TEXT_ALIGN_RIGHT);
+    bluetooth_button_ = button(p, 274, 76 + 56 + 4, 100, 36, "OPEN", &brvd_bold_16);
+    lv_obj_add_event_cb(bluetooth_button_, bluetooth_event, LV_EVENT_CLICKED, this);
+    text(p, pg, "NOT IMPLEMENTED", &brvd_bold_14, &st_muted_, 204, 76 + 112 + 14, 170, 18, LV_TEXT_ALIGN_RIGHT);
+    source_value_ = text(p, pg, "--", &brvd_bold_14, &st_txt_, 204, 76 + 168 + 14, 170, 18, LV_TEXT_ALIGN_RIGHT);
+    alert_buttons_[static_cast<std::size_t>(AlertAction::Open)] = button(p, 274, 76 + 224 + 4, 100, 36, "OPEN", &brvd_bold_16);
+    card(p, 400, 40, 384, 320);
+    text(p, pg, "DISPLAY AND SYSTEM", &brvd_bold_14, &st_muted_, 414, 50, 240, 16);
+    const char* right_names[] = {"Theme", "Brightness", "Resolution", "Storage", "Time", "Build"};
+    const char* right_values[] = {"", "", "800 x 480", "Not connected", "Unverified", "UX5 prototype"};
+    for (int i = 0; i < 6; ++i) {
+        const int y = 72 + i * 46;
+        if (i > 0) box(p, 414, y - 2, 356, 1, &st_line_);
+        text(p, pg, right_names[i], &brvd_bold_16, &st_txt_, 414, y + 10, 150, 20);
+        if (i >= 2) {
+            auto* val = text(p, pg, right_values[i], &brvd_bold_16, &st_txt_, 570, y + 10, 200, 20, LV_TEXT_ALIGN_RIGHT);
+            if (i == 3) storage_value_ = val;
+        }
+    }
+    for (int i = 0; i < 2; ++i) {
+        theme_buttons_[i] = button(p, 594 + i * 92, 76, 84, 34, i == 0 ? "DARK" : "LIGHT", &brvd_bold_14);
+        theme_context_[i] = {this, i};
+        lv_obj_add_style(theme_buttons_[i], &st_fill_, LV_STATE_CHECKED);
+        lv_obj_add_event_cb(theme_buttons_[i], theme_event, LV_EVENT_CLICKED, &theme_context_[i]);
+    }
+    brightness_buttons_[0] = button(p, 594, 122, 48, 34, "-", &brvd_bold_16);
+    brightness_value_ = text(p, pg, "50%", &brvd_bold_16, &st_txt_, 646, 129, 72, 20, LV_TEXT_ALIGN_CENTER);
+    brightness_buttons_[1] = button(p, 722, 122, 48, 34, "+", &brvd_bold_16);
+    for (int i = 0; i < 2; ++i) {
+        brightness_context_[i] = {this, i == 0 ? -static_cast<int>(kBrightnessStep) : static_cast<int>(kBrightnessStep)};
+        lv_obj_add_event_cb(brightness_buttons_[i], brightness_event, LV_EVENT_CLICKED, &brightness_context_[i]);
+    }
+    {
+        const auto index = static_cast<std::size_t>(AlertAction::Open);
+        alert_context_[index] = {this, static_cast<int>(index)};
+        lv_obj_add_event_cb(alert_buttons_[index], alert_event, LV_EVENT_CLICKED, &alert_context_[index]);
+    }
+    build_alerts(p);   // last (panel stacks above every other Settings control)
+}
+
+void View::build_alerts(lv_obj_t* settings_page) {
+    constexpr int pg = kAlertPage;
+    alerts_panel_ = lv_obj_create(settings_page);
+    lv_obj_remove_style_all(alerts_panel_);
+    lv_obj_set_pos(alerts_panel_, 0, 0); lv_obj_set_size(alerts_panel_, 800, kContent);
+    lv_obj_add_style(alerts_panel_, &st_bg_, 0);
+    lv_obj_remove_flag(alerts_panel_, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(alerts_panel_, LV_OBJ_FLAG_HIDDEN);
+    auto* p = alerts_panel_;
+    text(p, pg, "Alerts", &brvd_bold_22, &st_txt_, 16, 6, 200, 26);
+    auto make = [&](AlertAction action, int x, int y, int w, int h, const char* caption) {
+        auto* b = button(p, x, y, w, h, caption, &brvd_bold_16, pg);
+        lv_obj_add_style(b, &st_fill_, LV_STATE_CHECKED);
+        const auto index = static_cast<std::size_t>(action);
+        alert_context_[index] = {this, static_cast<int>(index)};
+        lv_obj_add_event_cb(b, alert_event, LV_EVENT_CLICKED, &alert_context_[index]);
+        alert_buttons_[index] = b;
+    };
+    make(AlertAction::Back, 684, 2, 100, 34, "BACK");
+    const int rows[] = {44, 100, 156, 212, 268};
+    const char* names[] = {"Alerts", "Speed limit", "RPM amber", "RPM red", "Cold engine"};
+    for (int i = 0; i < 5; ++i) {
+        if (i > 0) box(p, 16, rows[i] - 4, 768, 1, &st_line_);
+        text(p, pg, names[i], &brvd_bold_16, &st_txt_, 16, rows[i] + 14, 180, 20);
+    }
+    make(AlertAction::Enable, 540, rows[0] + 4, 84, 40, "ON");
+    make(AlertAction::Cold, 540, rows[4] + 4, 84, 40, "ON");
+    text(p, pg, "Below 60 C: amber 2500, red 3500", &brvd_bold_14, &st_muted_, 200, rows[4] + 16, 330, 18);
+    for (int i = 0; i < 5; ++i) {
+        char caption[8]; std::snprintf(caption, sizeof caption, "%d", kSpeedPresets[i]);
+        make(static_cast<AlertAction>(static_cast<int>(AlertAction::Preset0) + i), 200 + i * 64, rows[1] + 4, 60, 40, caption);
+    }
+    const AlertAction minus[] = {AlertAction::SpeedMinus, AlertAction::CautionMinus, AlertAction::AlarmMinus};
+    const AlertAction plus[] = {AlertAction::SpeedPlus, AlertAction::CautionPlus, AlertAction::AlarmPlus};
+    lv_obj_t** values[] = {&alert_speed_value_, &alert_caution_value_, &alert_alarm_value_};
+    const char* units[] = {"km/h", "RPM", "RPM"};
+    for (int i = 0; i < 3; ++i) {
+        const int y = rows[i + 1];
+        make(minus[i], 540, y + 4, 48, 40, "-");
+        *values[i] = text(p, pg, "--", &brvd_bold_22, &st_txt_, 592, y + 10, 80, 28, LV_TEXT_ALIGN_CENTER);
+        make(plus[i], 676, y + 4, 48, 40, "+");
+        text(p, pg, units[i], &brvd_bold_14, &st_muted_, 730, y + 16, 50, 18);
+    }
+    text(p, pg, "ADVISORY ONLY. THE ORIGINAL INSTRUMENT CLUSTER IS AUTHORITATIVE.", &brvd_bold_14, &st_muted_, 16, 336, 768, 16, LV_TEXT_ALIGN_CENTER);
+}
+void View::segment(lv_obj_t* object, bool on) {
+    if (!object) return;
+    if (on) lv_obj_add_state(object, LV_STATE_CHECKED); else lv_obj_remove_state(object, LV_STATE_CHECKED);
+    const auto& c = palette(theme_);
+    lv_obj_set_style_text_color(lv_obj_get_child(object, 0), color(on ? c.bg : c.muted), 0);
+}
+void View::refresh_alerts() {
+    const auto& c = palette(theme_);
+    const auto at = [&](AlertAction a) { return alert_buttons_[static_cast<std::size_t>(a)]; };
+    for (auto a : {AlertAction::Open, AlertAction::Back, AlertAction::SpeedMinus, AlertAction::SpeedPlus, AlertAction::CautionMinus,
+                   AlertAction::CautionPlus, AlertAction::AlarmMinus, AlertAction::AlarmPlus})
+        if (at(a)) lv_obj_set_style_text_color(lv_obj_get_child(at(a), 0), color(c.accent), 0);
+    if (!alerts_panel_) return;
+    segment(at(AlertAction::Enable), alerts_.enabled);
+    set_text(lv_obj_get_child(at(AlertAction::Enable), 0), alerts_.enabled ? "ON" : "OFF");
+    segment(at(AlertAction::Cold), alerts_.cold_rule);
+    set_text(lv_obj_get_child(at(AlertAction::Cold), 0), alerts_.cold_rule ? "ON" : "OFF");
+    for (int i = 0; i < 5; ++i)
+        segment(at(static_cast<AlertAction>(static_cast<int>(AlertAction::Preset0) + i)), alerts_.speed_limit_kmh == kSpeedPresets[i]);
+    char buffer[16];
+    std::snprintf(buffer, sizeof buffer, "%u", static_cast<unsigned>(alerts_.speed_limit_kmh)); set_text(alert_speed_value_, buffer);
+    std::snprintf(buffer, sizeof buffer, "%u", static_cast<unsigned>(alerts_.rpm_caution)); set_text(alert_caution_value_, buffer);
+    std::snprintf(buffer, sizeof buffer, "%u", static_cast<unsigned>(alerts_.rpm_alarm)); set_text(alert_alarm_value_, buffer);
+}
+void View::open_alerts(bool open) {
+    alerts_open_ = open;
+    if (open) lv_obj_remove_flag(alerts_panel_, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(alerts_panel_, LV_OBJ_FLAG_HIDDEN);
+}
+void View::set_alerts(const AlertConfig& config) {
+    alerts_ = sanitize(config);
+    refresh_alerts();
+    if (have_model_) update(model_);
+}
+void View::alert_action(AlertAction action) {
+    auto next = alerts_;
+    const int index = static_cast<int>(action);
+    switch (action) {
+    case AlertAction::Open: open_alerts(true); return;
+    case AlertAction::Back: open_alerts(false); return;
+    case AlertAction::Enable: next.enabled = !next.enabled; break;
+    case AlertAction::Cold: next.cold_rule = !next.cold_rule; break;
+    case AlertAction::SpeedMinus: if (next.speed_limit_kmh - kSpeedLimitStep >= kSpeedLimitMin) next.speed_limit_kmh -= kSpeedLimitStep; break;
+    case AlertAction::SpeedPlus: if (next.speed_limit_kmh + kSpeedLimitStep <= kSpeedLimitMax) next.speed_limit_kmh += kSpeedLimitStep; break;
+    case AlertAction::CautionMinus: if (next.rpm_caution - kRpmStep >= kRpmMin) next.rpm_caution -= kRpmStep; break;
+    case AlertAction::CautionPlus: if (next.rpm_caution + kRpmStep <= next.rpm_alarm - kRpmStep) next.rpm_caution += kRpmStep; break;
+    case AlertAction::AlarmMinus: if (next.rpm_alarm - kRpmStep >= next.rpm_caution + kRpmStep) next.rpm_alarm -= kRpmStep; break;
+    case AlertAction::AlarmPlus: if (next.rpm_alarm + kRpmStep <= kRpmScale) next.rpm_alarm += kRpmStep; break;
+    default:
+        if (index >= static_cast<int>(AlertAction::Preset0) && index <= static_cast<int>(AlertAction::Preset4))
+            next.speed_limit_kmh = static_cast<std::uint16_t>(kSpeedPresets[index - static_cast<int>(AlertAction::Preset0)]);
+        break;
+    }
+    if (next == alerts_) return;
+    set_alerts(next);
+    if (alerts_cb_) alerts_cb_(alerts_ctx_, alerts_);
+}
+void View::alert_event(lv_event_t* event) {
+    auto* context = static_cast<NavContext*>(lv_event_get_user_data(event));
+    context->view->alert_action(static_cast<AlertAction>(context->index));
+}
+void View::brightness_event(lv_event_t* event) {
+    auto* context = static_cast<NavContext*>(lv_event_get_user_data(event));
+    const int next = std::clamp<int>(static_cast<int>(context->view->brightness_) + context->index,
+                                     kMinBrightness, kMaxBrightness);
+    if (next == static_cast<int>(context->view->brightness_)) return;
+    context->view->set_brightness(static_cast<std::uint8_t>(next));
+    if (context->view->brightness_cb_) context->view->brightness_cb_(context->view->brightness_ctx_, context->view->brightness_);
+}
+
+lv_obj_t* View::button(lv_obj_t* parent, int x, int y, int w, int h, const char* caption, const lv_font_t* font, int page) {
+    auto* object = lv_obj_create(parent);
+    lv_obj_remove_style_all(object);
+    lv_obj_set_pos(object, x, y); lv_obj_set_size(object, w, h);
+    lv_obj_add_style(object, &st_button_, 0);
+    lv_obj_add_flag(object, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(object, LV_OBJ_FLAG_SCROLLABLE);
+    auto* label = lv_label_create(object);
+    lv_label_set_text(label, caption);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_CLIP);
+    const int lh = lv_font_get_line_height(font);
+    lv_obj_set_pos(label, 0, (h - 2 - lh) / 2); lv_obj_set_size(label, w - 2, lh);
+    lv_obj_set_style_text_font(label, font, 0);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    labels_.push_back({label, x + 1, y + kHeader + 1 + (h - 2 - lh) / 2, w - 2, lh, page});
+    return object;
+}
+
+void View::apply_palette() {
+    const auto& c = palette(theme_);
+    lv_style_set_bg_color(&st_bg_, color(c.bg));
+    lv_style_set_bg_color(&st_card_, color(c.panel)); lv_style_set_border_color(&st_card_, color(c.line));
+    lv_style_set_bg_color(&st_hero_card_, color(c.panel)); lv_style_set_border_color(&st_hero_card_, color(c.accent));
+    lv_style_set_bg_color(&st_line_, color(c.line));
+    lv_style_set_text_color(&st_txt_, color(c.text));
+    lv_style_set_text_color(&st_muted_, color(c.muted));
+    lv_style_set_text_color(&st_accent_, color(c.accent));
+    lv_style_set_text_color(&st_warn_, color(c.warn));
+    lv_style_set_bg_color(&st_track_, color(c.line));
+    lv_style_set_bg_color(&st_fill_, color(c.accent));
+    lv_style_set_text_color(&st_nav_idle_, color(c.muted));
+    lv_style_set_bg_color(&st_nav_on_, color(c.panel)); lv_style_set_text_color(&st_nav_on_, color(c.accent));
+    lv_style_set_bg_color(&st_backing_, color(c.photo_back));
+    lv_style_set_bg_color(&st_dot_, color(c.accent));
+    lv_style_set_bg_color(&st_button_, color(c.panel)); lv_style_set_border_color(&st_button_, color(c.line));
+    for (auto* style : {&st_bg_, &st_card_, &st_hero_card_, &st_line_, &st_txt_, &st_muted_, &st_accent_, &st_warn_,
+                        &st_track_, &st_fill_, &st_nav_idle_, &st_nav_on_, &st_backing_, &st_dot_, &st_button_})
+        lv_obj_report_style_change(style);
+    if (speed_arc_) {
+        lv_obj_set_style_arc_color(speed_arc_, color(c.line), LV_PART_MAIN);
+        lv_obj_set_style_arc_color(speed_arc_, color(c.accent), LV_PART_INDICATOR);
+    }
+    if (speed_scale_) {
+        lv_obj_set_style_line_color(speed_scale_, color(c.muted), LV_PART_ITEMS);
+        lv_obj_set_style_line_color(speed_scale_, color(c.muted), LV_PART_INDICATOR);
+        lv_obj_set_style_text_color(speed_scale_, color(c.muted), LV_PART_INDICATOR);
+    }
+    // Segmented buttons: checked uses accent fill, so their captions switch to the background colour.
+    for (int i = 0; i < 2; ++i) {
+        const bool on = static_cast<int>(theme_) == i;
+        if (theme_buttons_[i]) {
+            if (on) lv_obj_add_state(theme_buttons_[i], LV_STATE_CHECKED); else lv_obj_remove_state(theme_buttons_[i], LV_STATE_CHECKED);
+            lv_obj_set_style_text_color(lv_obj_get_child(theme_buttons_[i], 0), color(on ? c.bg : c.muted), 0);
+        }
+    }
+    if (bluetooth_button_) lv_obj_set_style_text_color(lv_obj_get_child(bluetooth_button_, 0), color(c.accent), 0);
+    for (auto* b : brightness_buttons_)
+        if (b) lv_obj_set_style_text_color(lv_obj_get_child(b, 0), color(c.accent), 0);
+    refresh_alerts();
+}
+
+unsigned View::tone_color(Tone t, bool current) const {
+    const auto& c = palette(theme_);
+    if (!current) return c.muted;
+    return t == Tone::Accent ? c.accent : t == Tone::Warn ? c.warn : t == Tone::Danger ? c.danger : t == Tone::Muted ? c.muted : c.text;
+}
+void View::tone(lv_obj_t* object, Tone t, bool current) { lv_obj_set_style_text_color(object, color(tone_color(t, current)), 0); }
+void View::apply_metric(Metric& m, const Field& field) {
+    set_text(m.value, field.text.data());
+    tone(m.value, field.tone, field.current);
+    set_text(m.tag, state_tag(field));
+    tone(m.tag, abnormal(field) ? Tone::Warn : Tone::Muted, true);
+    if (m.bar) lv_obj_set_width(m.bar, field.current ? (m.bar_w * field.ratio / 10000) : 0);
+}
+void View::apply_row(lv_obj_t* label, const Field& field) {
+    const bool has_text = std::strcmp(field.text.data(), "--") != 0;
+    const char* shown = field.current || has_text ? field.text.data() :
+                        abnormal(field) ? state_tag(field) : "--";
+    set_text(label, shown);
+    tone(label, abnormal(field) ? Tone::Warn : field.tone, field.current);
+}
+
+void View::set_page(Page page) {
+    page_ = page;
+    if (alerts_open_ && page != Page::Settings) open_alerts(false);
+    for (std::size_t i = 0; i < pages_.size(); ++i) {
+        if (i == static_cast<std::size_t>(page)) lv_obj_remove_flag(pages_[i], LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(pages_[i], LV_OBJ_FLAG_HIDDEN);
+        if (i == static_cast<std::size_t>(page)) lv_obj_add_state(nav_[i], LV_STATE_CHECKED);
+        else lv_obj_remove_state(nav_[i], LV_STATE_CHECKED);
+    }
+}
+void View::step_page(int delta) {
+    const int last = static_cast<int>(Page::Count) - 1;
+    const int next = std::clamp(static_cast<int>(page_) + delta, 0, last);
+    if (next != static_cast<int>(page_)) set_page(static_cast<Page>(next));
+}
+void View::set_theme(Theme theme) {
+    theme_ = theme;
+    apply_palette();
+    if (have_model_) update(model_);
+}
+void View::set_storage_text(const char* value) {
+    if (storage_value_ && value) set_text(storage_value_, value);
+}
+void View::set_brightness(std::uint8_t percent) {
+    const int clamped = std::clamp<int>(percent, kMinBrightness, kMaxBrightness);
+    brightness_ = static_cast<std::uint8_t>((clamped / kBrightnessStep) * kBrightnessStep);
+    if (brightness_ < kMinBrightness) brightness_ = kMinBrightness;
+    if (brightness_value_) {
+        char buf[8];
+        std::snprintf(buf, sizeof buf, "%u%%", static_cast<unsigned>(brightness_));
+        set_text(brightness_value_, buf);
+    }
+}
+
+void View::update(const Model& m) {
+    model_ = m; have_model_ = true;
+    set_text(source_badge_, m.source_badge); set_text(ble_badge_, m.ble_badge); set_text(obd_badge_, m.obd_badge);
+    apply_metric(coolant_, m.coolant); apply_metric(voltage_, m.voltage); apply_metric(load_, m.load);
+    apply_metric(trip_, m.trip_km); apply_metric(drive_time_, m.drive_time); apply_metric(fuel_rate_, m.fuel_rate);
+    // Alerts: only current data can raise a level; stale/unknown values stay grey and never look "normal".
+    const auto speed_t = speed_thresholds(alerts_);
+    const auto rpm_t = rpm_thresholds(alerts_, m.coolant.current, m.coolant_c);
+    speed_level_ = alerts_.enabled && m.speed.current ? classify(speed_level_, m.speed_kmh, speed_t, kSpeedHysteresis) : Level::Normal;
+    rpm_level_ = alerts_.enabled && m.rpm.current ? classify(rpm_level_, m.rpm_value, rpm_t, kRpmHysteresis) : Level::Normal;
+    set_text(speed_, m.speed.text.data()); tone(speed_, level_tone(speed_level_, m.speed.tone), m.speed.current);
+    set_text(speed_tag_, speed_level_ == Level::Alarm ? "! OVER LIMIT" : state_tag(m.speed));
+    tone(speed_tag_, speed_level_ == Level::Alarm ? Tone::Danger : abnormal(m.speed) ? Tone::Warn : Tone::Muted, true);
+    if (speed_arc_) lv_arc_set_value(speed_arc_, m.speed.current ? m.speed.ratio : 0);
+    set_text(rpm_, m.rpm.text.data()); tone(rpm_, level_tone(rpm_level_, Tone::Accent), m.rpm.current);
+    set_text(rpm_tag_, rpm_level_ == Level::Alarm ? "! HIGH RPM" : state_tag(m.rpm));
+    tone(rpm_tag_, rpm_level_ == Level::Alarm ? Tone::Danger : abnormal(m.rpm) ? Tone::Warn : Tone::Muted, true);
+    lv_obj_set_width(rpm_fill_, kTrackW * m.rpm.ratio / 10000);
+    lv_obj_set_style_bg_color(rpm_fill_, color(tone_color(level_tone(rpm_level_, Tone::Accent), m.rpm.current)), 0);
+    {
+        char limit[24];
+        if (alerts_.enabled) std::snprintf(limit, sizeof limit, "LIMIT %u", static_cast<unsigned>(alerts_.speed_limit_kmh));
+        else std::snprintf(limit, sizeof limit, "ALERTS OFF");
+        set_text(limit_, limit);
+        tone(limit_, level_tone(speed_level_, Tone::Muted), true);
+        const int a = static_cast<int>(kTrackW * std::clamp(rpm_t.caution / kRpmScale, 0.0, 1.0));
+        const int b = static_cast<int>(kTrackW * std::clamp(rpm_t.alarm / kRpmScale, 0.0, 1.0));
+        lv_obj_set_pos(zone_caution_, kTrackX + a, kTrackY + 11); lv_obj_set_width(zone_caution_, b - a);
+        lv_obj_set_pos(zone_alarm_, kTrackX + b, kTrackY + 11); lv_obj_set_width(zone_alarm_, kTrackW - b);
+        lv_obj_set_style_bg_color(zone_caution_, color(palette(theme_).warn), 0);
+        lv_obj_set_style_bg_color(zone_alarm_, color(palette(theme_).danger), 0);
+        for (auto* zone : {zone_caution_, zone_alarm_}) {
+            if (alerts_.enabled) lv_obj_remove_flag(zone, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(zone, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    apply_row(vin_, m.vin);
+    for (std::size_t i = 0; i < kVehicleRows; ++i) apply_row(vehicle_values_[i], m.vehicle_rows[i]);
+
+    apply_metric(distance_, m.distance); apply_metric(journey_time_, m.journey_time); apply_metric(avg_speed_, m.avg_speed);
+    apply_row(fuel_used_, m.fuel_used); apply_row(avg_consumption_, m.avg_consumption); apply_row(moving_time_, m.moving_time);
+
+    apply_row(mil_, m.mil); apply_row(dtc_, m.dtc);
+    apply_row(warmups_, m.warmups); apply_row(dist_clear_, m.dist_since_clear); apply_row(fuel_system_, m.fuel_system);
+    apply_row(stft_, m.stft); apply_row(ltft_, m.ltft);
+    for (std::size_t i = 0; i < kMonitorCount; ++i) {
+        apply_row(ready_since_[i], m.ready_since_clear[i]); apply_row(ready_cycle_[i], m.ready_this_cycle[i]);
+    }
+    set_text(source_value_, m.source_badge);
+}
+
+void View::nav_event(lv_event_t* event) {
+    auto* context = static_cast<NavContext*>(lv_event_get_user_data(event));
+    context->view->set_page(static_cast<Page>(context->index));
+}
+void View::theme_event(lv_event_t* event) {
+    auto* context = static_cast<NavContext*>(lv_event_get_user_data(event));
+    context->view->set_theme(context->index == 0 ? Theme::Dark : Theme::Light);
+}
+void View::gesture_event(lv_event_t* event) {
+    auto* view = static_cast<View*>(lv_event_get_user_data(event));
+    if (view->swipe_fired_) return;
+    const auto direction = lv_indev_get_gesture_dir(lv_event_get_indev(event));
+    // Swipe left reveals the next page, swipe right the previous one.
+    if (direction == LV_DIR_LEFT) { view->swipe_fired_ = true; view->step_page(+1); }
+    else if (direction == LV_DIR_RIGHT) { view->swipe_fired_ = true; view->step_page(-1); }
+}
+void View::swipe_event(lv_event_t* event) {
+    auto* view = static_cast<View*>(lv_event_get_user_data(event));
+    auto* indev = lv_indev_active();
+    if (!indev) return;
+    lv_point_t pt{};
+    lv_indev_get_point(indev, &pt);
+    const auto code = lv_event_get_code(event);
+    if (code == LV_EVENT_PRESSED) {
+        view->swipe_start_ = pt;
+        view->swipe_active_ = true;
+        view->swipe_fired_ = false;
+        return;
+    }
+    if (view->swipe_active_ && !view->swipe_fired_) {
+        const int dx = static_cast<int>(pt.x - view->swipe_start_.x);
+        const int dy = static_cast<int>(pt.y - view->swipe_start_.y);
+        const int adx = dx < 0 ? -dx : dx;
+        const int ady = dy < 0 ? -dy : dy;
+        if (adx >= 40 && adx * 2 > ady * 3) {
+            view->swipe_fired_ = true;
+            view->step_page(dx < 0 ? +1 : -1);
+        }
+    }
+    if (code == LV_EVENT_RELEASED) {
+        view->swipe_active_ = false;
+        view->swipe_fired_ = false;
+    }
+}
+void View::bluetooth_event(lv_event_t* event) {
+    auto* view = static_cast<View*>(lv_event_get_user_data(event));
+    if (view->bluetooth_cb_) view->bluetooth_cb_(view->bluetooth_ctx_);
+}
+
+bool View::bounds_ok() const {
+    struct Box { int x, y, w, h; const char* text; };
+    std::vector<Box> boxes;
+    boxes.reserve(labels_.size());
+    bool ok = true;
+    for (const auto& label : labels_) {
+        if (label.page == kAlertPage) { if (!(alerts_open_ && page_ == Page::Settings)) continue; }
+        else if (label.page >= 0 && (label.page != static_cast<int>(page_) || (label.page == static_cast<int>(Page::Settings) && alerts_open_))) continue;
+        const char* value = lv_label_get_text(label.object);
+        lv_point_t size{};
+        lv_text_get_size(&size, value, lv_obj_get_style_text_font(label.object, LV_PART_MAIN), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if (size.x > label.w || size.y > label.h || label.x < 0 || label.y < 0 || label.x + label.w > 800 || label.y + label.h > 480) {
+            std::fprintf(stderr, "TEXT_LIMIT '%s' actual=%dx%d box=%d,%d,%d,%d\n", value, static_cast<int>(size.x), static_cast<int>(size.y), label.x, label.y, label.w, label.h);
+            ok = false;
+        }
+        if (!*value) continue;
+        const auto align = lv_obj_get_style_text_align(label.object, LV_PART_MAIN);
+        const int dx = align == LV_TEXT_ALIGN_CENTER ? (label.w - size.x) / 2 : align == LV_TEXT_ALIGN_RIGHT ? label.w - size.x : 0;
+        boxes.push_back({label.x + dx, label.y, size.x, size.y, value});
+    }
+    for (std::size_t i = 0; i < boxes.size(); ++i)
+        for (std::size_t j = i + 1; j < boxes.size(); ++j) {
+            const auto a = boxes[i], b = boxes[j];
+            if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h) {
+                std::fprintf(stderr, "TEXT_OVERLAP '%s' / '%s'\n", a.text, b.text);
+                ok = false;
+            }
+        }
+    return ok;
+}
+static unsigned count_tree(lv_obj_t* object) {
+    unsigned total = 1;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(object); ++i) total += count_tree(lv_obj_get_child(object, i));
+    return total;
+}
+unsigned View::object_count() const { return count_tree(root_); }
+}
