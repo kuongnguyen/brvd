@@ -128,14 +128,40 @@ no fuel level, range or price. Implemented in `brvd/derived.hpp`.
   `LivePoller`. `config/sdkconfig.ux5.defaults` (applied last): `LV_MEM_SIZE_KILOBYTES=256` (emulator used ~100 KB for the
   view alone; the Drive Focus value 128 KB would be too tight with the Bluetooth screen) and main task stack 16 KB.
   Partition table unchanged (2 MB factory slot).
-- `BluetoothView::mount(home, with_entry, back_caption)` + `open()`: the manager screen is opened from Settings →
-  Bluetooth manager (no header button, back caption "Back"); default arguments keep the Drive Focus behavior. The manager
-  screen keeps its existing dark styling (not themed by the Light setting).
+- Bluetooth Device Manager (UX5.7): the Graphite profile uses `brvd::bluetooth::GraphiteBluetoothView`
+  (`main/bluetooth_graphite_view.{hpp,cpp}`), opened from Settings → Bluetooth manager. It reuses the unchanged
+  `Manager` (discovery, GATT, simulator, saved peer, auto-reconnect) and only changes the presentation: Graphite tokens
+  with Dark/Light (theme taken from the main view on `open()`), Montserrat Bold 14/16/22, the same 48 px header with the
+  mandatory `SIMULATED/BLE OFF/OBD MOCK` or `LIVE OBD/BLE ON/OBD LIVE` badges (updated through `set_badges()` on every
+  model update), a content area (title + LIVE/SIM segmented source selector, discovery status card with SCAN, 4-row
+  device list card with RSSI, pager, link card with state colour and ELM/GATT detail) and a 60 px bottom bar
+  (BACK, FORGET SAVED when a peer is saved, primary action CONNECT / CANCEL / CONFIRM PAIRING / DISCONNECT / RETRY, all
+  ≥ 48 px). States: empty list per radio state, scanning, failed/timeout (danger tone), connecting/pairing (warn tone),
+  connected (accent tone). The Drive Focus `BluetoothView` and its tests are unchanged.
 - SIMULATED mode (no saved peer, or "Use simulator"): scenario frames give the 5 core signals; the other channels,
   readiness and the synthetic SAMPLE VIN are overlaid from `desktop/graphite_scene.hpp` (Normal fixture) so every page is
   reviewable. The badges stay `SIMULATED / BLE OFF / OBD MOCK`; this overlay is never applied to LIVE data. Trip is reset
   on each scenario change and on each mode switch. The VIN is never written to the log (only `vin=READ/NOT_READ`).
 - Theme (Dark/Light) is not persisted (storage not connected); the app starts Dark.
+- Swipe navigation (UX5.8): a horizontal swipe on the cockpit changes page — swipe left = next page, swipe right =
+  previous (`View::step_page`), clamped (no wrap-around), in the page order Drive, My Vehicle, Journeys, Health,
+  Settings. `LV_OBJ_FLAG_GESTURE_BUBBLE` is removed on `root_` so `LV_EVENT_GESTURE` lands there, and a press/drag
+  displacement tracker (`|dx| >= 40 px`, `|dx| > 1.5 * |dy|`, once per touch) ensures responsive swiping even when GT911
+  reports duplicate coordinates mid-drag. The bottom nav buttons remain. The Bluetooth manager screen has no swipe
+  action (use BACK).
+- Drive screen redesign (UX5.9, owner-approved Demo A + speedometer dial): removed the three lower status cards
+  (CONNECTION, ENGINE, DATA); 3 columns `160 | 424 | 160` (`h = 347` hero, `3 × 109` side cards with mini bars on
+  Coolant/Voltage/Load). The center hero card draws a 270° speedometer dial (`lv_arc` 135°–405°, width 12 px, 0–200 km/h
+  scale with `lv_scale` ticks every 20 and labels every 40, reusing Montserrat Bold 88 inside the ring) with the 0–8K
+  RPM bar underneath. When speed is not Valid, the numeral stays `--` and the arc sweep is 0 (neutral track only);
+  only the sweep saturates at 200 km/h, never the displayed numeral.
+- Persistent Vgate flash logger & USB Mass Storage (UX5.10, `firmware/brvd_log/`): adds a 4 MB FATFS wear-levelled
+  partition (`brvd_log` at `0x210000` in `config/partitions.ux5.csv`) mounted at `/logs`, recording BLE GATT, ELM327
+  init steps, Live OBD summaries and errors into rotating `vgate_NNN.log` files (max 256 KB each, 12 files kept) with
+  ANSI stripping and VIN payload (`49 02` / `0902`) redaction. Exposed to a PC as a removable USB Mass Storage drive
+  over the ESP32-P4 High-Speed USB OTG port (`USB3` on JC4880P443C_I_W) via `espressif/esp_tinyusb`; local file writes
+  pause and close automatically when a PC claims the USB drive and resume on disconnect. `USB2` (USB-Serial-JTAG)
+  remains dedicated to flashing and serial console. Settings → Storage reflects `Internal 4MB` / `USB PC Mode`.
 - Observed 2026-12-16 (Linux, ESP-IDF v6.1.1, esp32p4): both profiles configure and **build** — Graphite
   `brvd.bin` 0x14B040 B (35 % of the 2 MB slot free), Drive Focus 0x14F0D0 B; emulator `render` still passes after the one
   format-cast fix in `view.cpp`. Not observed: boot, display, touch, BLE, timing, free internal heap, LVGL pool use

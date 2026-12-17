@@ -215,6 +215,8 @@ static void send_next_elm_command(uint16_t conn_handle) {
     set_gatt_detail(detail);
 
     const auto timeout_ms = elm_init.current_timeout_ms();
+    ESP_LOGI(TAG, "ELM_TX step=%u cmd=%.*s timeout_ms=%" PRIu32 " mtu=%u",
+             step, static_cast<int>(cmd_len), cmd.data(), timeout_ms, negotiated_mtu);
     elm_init.mark_sent();
     portENTER_CRITICAL(&registry_lock);
     ++elm_step_seq;

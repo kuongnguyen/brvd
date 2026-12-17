@@ -1,10 +1,11 @@
 // UX5.6 firmware entry: Graphite Automotive UI on the accepted P4 display/touch, BLE and LivePoller stack.
 // Hardware profile: BRVD_GRAPHITE_FIRMWARE (Drive Focus firmware stays available as its own profile).
 #include "ble_manager.hpp"
-#include "bluetooth_view.hpp"
+#include "bluetooth_graphite_view.hpp"
 #include "brvd/esp_clock.hpp"
 #include "display_board.hpp"
 #include "live_poller.hpp"
+#include "vgate_logger.hpp"
 #include "../ui/drive_focus/scenario_frames.hpp"   // simulator scenario recorder (header only)
 #include "../desktop/graphite_scene.hpp"          // synthetic fixtures (SAMPLE VIN) for SIMULATED mode only
 #include "view.hpp"
@@ -33,7 +34,7 @@ struct Firmware {
     brvd::display::Board board;
     brvd::EspClock clock;
     brvd::bluetooth::SimulatedTransport simulated_link;
-    brvd::bluetooth::BluetoothView bluetooth{
+    brvd::bluetooth::GraphiteBluetoothView bluetooth{
         brvd_ble_discovery(), brvd_ble_gatt_transport(), simulated_link, &brvd_ble_peer_store()};
     brvd::bluetooth::LivePoller poller{clock, brvd_ble_obd_transport()};
     brvd::TripAccumulator trip;
@@ -119,6 +120,7 @@ void render_snapshot(Firmware& state, const brvd::Snapshot& snapshot, bool force
     state.trip.update(snapshot);
     state.model = brvd::gfx::present(snapshot, state.trip.summary());
     state.view->update(state.model);
+    state.bluetooth.set_badges(state.model.source_badge, state.model.ble_badge, state.model.obd_badge);
     state.update_us = esp_timer_get_time() - state.pending_update;
     if (force_refresh || lv_screen_active() == state.main_screen) {
         const auto refresh_start = esp_timer_get_time();
@@ -202,6 +204,7 @@ extern "C" void app_main() {
              esp_app_get_description()->version, esp_app_get_description()->idf_ver);
     ESP_LOGI(kTag, "800x480 RGB565; Graphite UI + NVS saved-peer auto-reconnect + LIVE OBD extended poller");
     (void)brvd_ble_init_nvs();
+    (void)brvd::log::init();
     auto* state = new (std::nothrow) Firmware;
     ESP_ERROR_CHECK(state ? ESP_OK : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(state->board.initialize());
@@ -221,6 +224,7 @@ extern "C" void app_main() {
     state->main_screen = lv_screen_active();
     state->view = new (std::nothrow) brvd::gfx::View(state->main_screen);
     ESP_ERROR_CHECK(state->view ? ESP_OK : ESP_ERR_NO_MEM);
+    state->view->set_storage_text(brvd::log::state_label());
     state->demo = brvd::desktop::make_scene(brvd::desktop::SceneKind::Normal, false).snapshot;
     select_scenario(*state, 0);
     if (state->bluetooth.has_saved_peer()) {
@@ -232,8 +236,12 @@ extern "C" void app_main() {
     }
     ESP_ERROR_CHECK(state->view->bounds_ok() ? ESP_OK : ESP_ERR_INVALID_SIZE);
     // Bluetooth manager is reached from Settings; no entry button on the main screen.
-    state->bluetooth.mount(state->main_screen, false, "Back");
-    state->view->on_bluetooth([](void* context) { static_cast<Firmware*>(context)->bluetooth.open(); }, state);
+    state->bluetooth.mount(state->main_screen);
+    state->bluetooth.set_badges(state->model.source_badge, state->model.ble_badge, state->model.obd_badge);
+    state->view->on_bluetooth([](void* context) {
+        auto* firmware = static_cast<Firmware*>(context);
+        firmware->bluetooth.open(firmware->view->theme());
+    }, state);
     auto* input = lv_indev_create();
     ESP_ERROR_CHECK(input ? ESP_OK : ESP_ERR_NO_MEM);
     lv_indev_set_type(input, LV_INDEV_TYPE_POINTER);
@@ -281,7 +289,11 @@ extern "C" void app_main() {
             state->last_step = now;
         }
 
-        if (now - state->last_heartbeat >= 5000) { heartbeat(*state); state->last_heartbeat = now; }
+        if (now - state->last_heartbeat >= 5000) {
+            state->view->set_storage_text(brvd::log::state_label());
+            heartbeat(*state);
+            state->last_heartbeat = now;
+        }
         const auto delay = std::clamp<std::uint32_t>(lv_timer_handler(), 5, 20);
         vTaskDelay(pdMS_TO_TICKS(delay));
     }

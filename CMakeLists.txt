@@ -28,8 +28,9 @@ if(BRVD_DRIVE_FOCUS_FIRMWARE OR BRVD_GRAPHITE_FIRMWARE)
     list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/firmware/brvd_ble")
 endif()
 if(BRVD_GRAPHITE_FIRMWARE)
-    # Larger LVGL pool and app partition; listed last so these override the P2.5.2 values.
+    # Larger LVGL pool, 4 MB FATFS log partition and TinyUSB MSC logger; listed last so these override P2.5.2 values.
     list(APPEND SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/config/sdkconfig.ux5.defaults")
+    list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/firmware/brvd_log")
 endif()
 file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/VERSION" PROJECT_VER LIMIT_COUNT 1)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/VERSION")

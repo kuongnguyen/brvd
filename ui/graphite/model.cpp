@@ -95,11 +95,15 @@ Model present(const Snapshot& snapshot, const TripSummary& trip) noexcept {
     const auto& voltage = snapshot.signals[static_cast<std::size_t>(SignalId::ModuleVoltage)];
 
     from_signal(m.speed, speed, c, 0);
+    if (m.speed.current) m.speed.ratio = static_cast<int>(std::lround(std::clamp(speed.value / 200.0, 0.0, 1.0) * 10000.0));
     from_signal(m.rpm, rpm, c, 0, true);
     if (m.rpm.current) m.rpm.ratio = static_cast<int>(std::lround(std::clamp(rpm.value / 8000.0, 0.0, 1.0) * 10000.0));
     from_signal(m.coolant, coolant, c, 0);
+    if (m.coolant.current) m.coolant.ratio = static_cast<int>(std::lround(std::clamp((coolant.value - 40.0) / 100.0, 0.0, 1.0) * 10000.0));
     from_signal(m.voltage, voltage, c, 1);
+    if (m.voltage.current) m.voltage.ratio = static_cast<int>(std::lround(std::clamp((voltage.value - 10.0) / 6.0, 0.0, 1.0) * 10000.0));
     from_signal(m.load, ch(snapshot, Ch::EngineLoad), c, 0);
+    if (m.load.current) m.load.ratio = static_cast<int>(std::lround(std::clamp(ch(snapshot, Ch::EngineLoad).value / 100.0, 0.0, 1.0) * 10000.0));
 
     // Derived (ESTIMATED / integrated) values.
     const bool have_speed = c && speed.has_history;
