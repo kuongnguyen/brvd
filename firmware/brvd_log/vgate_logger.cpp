@@ -82,12 +82,13 @@ std::size_t strip_ansi(const char* src, std::size_t src_len, char* dst, std::siz
     return out;
 }
 
-// Keep Vgate BLE, ELM327, Live OBD, and storage logs; skip simulated playback and idle SIM heartbeat spam.
+// Keep Vgate BLE, ELM327, Live OBD, and storage logs; skip simulated playback, idle SIM heartbeat, and noisy per-write NimBLE traces.
 bool should_record_line(const char* line) {
     if (!line || !*line) return false;
     if (std::strstr(line, "SIM S")) return false;
     if (std::strstr(line, "Timing_us ")) return false;
     if (std::strstr(line, "Heartbeat ") && std::strstr(line, "mode=SIM")) return false;
+    if (std::strstr(line, "GATT procedure initiated: write") || std::strstr(line, "att_handle=14 len=")) return false;
     if (std::strstr(line, "BRVD_BLE") || std::strstr(line, "BRVD_LOG") ||
         std::strstr(line, "brvd_ux5") || std::strstr(line, "NimBLE")) {
         return true;
@@ -96,8 +97,14 @@ bool should_record_line(const char* line) {
 }
 
 // Privacy rule: VIN (Mode 09 PID 02 / response 49 02) must never be persisted to flash.
+// Skip the leading ESP-IDF timestamp "I (349021) " so uptime digits like "4902" do not false-positive.
 bool contains_vin_payload(const char* line) {
-    return contains_ci(line, "49 02") || contains_ci(line, "4902") || contains_ci(line, "0902");
+    if (!line) return false;
+    const char* body = line;
+    if (const char* close = std::strstr(line, ") ")) {
+        if (close - line < 18) body = close + 2;
+    }
+    return contains_ci(body, "49 02") || contains_ci(body, "4902") || contains_ci(body, "0902");
 }
 
 void ring_push(const char* data, std::size_t len) {

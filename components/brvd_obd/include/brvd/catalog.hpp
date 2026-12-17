@@ -12,11 +12,11 @@ namespace brvd {
 enum class Unit : std::uint8_t { None, Percent, Celsius, Rpm, Kmh, KiloPascal, GramsPerSecond,
                                  Volt, Degrees, Seconds, Kilometers, Ratio };
 const char* unit_text(Unit unit) noexcept;
-// Core: polled every cycle (2000 ms freshness). Fast/Slow: extended channels with
-// provisional freshness thresholds that are NOT measured on a vehicle.
+// Core: polled every cycle (2000 ms freshness). Fast: 8000 ms (tuned from Honda BR-V live drive logs where
+// 30 extended PIDs refresh Fast channels every ~5-5.5 s). Slow: 30000 ms.
 enum class Tier : std::uint8_t { Core, Fast, Slow };
 constexpr Millis stale_after(Tier tier) noexcept {
-    return tier == Tier::Core ? 2000 : tier == Tier::Fast ? 5000 : 30000;
+    return tier == Tier::Core ? 2000 : tier == Tier::Fast ? 8000 : 30000;
 }
 // Order is the table order in catalog.cpp; the table is static_assert-checked.
 enum class Ch : std::uint8_t {

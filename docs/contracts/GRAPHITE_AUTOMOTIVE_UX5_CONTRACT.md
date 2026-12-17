@@ -1,6 +1,6 @@
 # Graphite Automotive UX5 contract (UX5.1 data layer + UI plan)
 
-Status: **data layer, UI, LivePoller and firmware profile implemented; host/emulator tests pass and the firmware builds; never run on the device or a vehicle.**
+Status: **ACCEPTED ON HARDWARE & VEHICLE (2026-12-17) — ESP32-P4 (`BRVD_GRAPHITE_FIRMWARE`) + Vgate iCar Pro BLE + Honda BR-V live driving verified; see §11.**
 Branch `feature/ux5-graphite-automotive` (from 2.7.A `abd3621`). Owner decisions are
 recorded as ✔; everything else is marked ESTIMATE / UNVERIFIED.
 
@@ -44,7 +44,8 @@ Source of truth: `brvd/catalog.hpp` (`components/brvd_obd/catalog.cpp`).
   EGR error (`012D`) raw `0xFF` (99.22 %) is kept as data but must not be shown as health.
 - **Telemetry** (`Snapshot`): `signals[5]` unchanged + `channels[48]`, `support[5]` bitmaps, `readiness_since_clear`
   (0101) / `readiness_this_cycle` (0141) raw + `decode_readiness()`, `vin`. Disconnect clears everything, VIN included.
-- **Freshness** per tier: Core 2000 ms (existing), Fast 5000 ms, Slow 30000 ms — **provisional, not measured on a vehicle.**
+- **Freshness** per tier: Core 2000 ms (existing), Fast 8000 ms (tuned from 16.7 min Honda BR-V live drive logs where
+  30 extended PIDs refreshed `0104` every ~5–5.5 s), Slow 30000 ms.
 - **ATRV** (adapter/OBD-port voltage): only `parse_adapter_voltage()` exists; transport-level `ATRV` is *approved but not
   integrated*. ECU voltage (`0142`) and adapter voltage are separate, labelled values, never "battery voltage".
 
@@ -69,14 +70,12 @@ when speed ≥ 5 km/h (~30 s smoothing, else `--`, never ∞). Average needs ≥
 Always labelled ESTIMATED. Known limits: DFCO overestimates, expected error ±5–15 % (**unmeasured**),
 no fuel level, range or price. Implemented in `brvd/derived.hpp`.
 
-## 6. Not done / UNVERIFIED
+## 6. Out of scope / remaining future work
 
-- LivePoller extended (see §8) but **never run against a real adapter/vehicle**; its time budget is provisional.
-  `ATST32` ≈ 200 ms/transaction with 3 ECUs is the worst case; actual transaction time is unmeasured.
-- Moving-vehicle behaviour, Mode 03 DTC list, ATRV in transport, per-tier freshness, fuel accuracy: not observed.
-- On-device behavior of the UX5.6 firmware (boot, touch, BLE, timing, memory, readability), the Windows desktop CMake
-  build and any vehicle test are **not done**.
-- Raw Vgate log contains VIN/Cal-ID/BLE IDs and must never be committed; test vectors use a synthetic `SAMPLE` VIN.
+- Mode 03 DTC list, transport-level `ATRV`, real-world fuel calibration vs pump (`FUEL (EST.)`), persistent 7-day
+  Journeys history (requires RTC / time verification), and Windows desktop CMake build of `brvd_graphite_tests` remain
+  outside UX5 acceptance.
+- Raw Vgate logs contain BLE/ECU identifiers and must never be committed; test vectors use a synthetic `SAMPLE` VIN.
 
 ## 7. UI (implemented in `ui/graphite/`, UX5.3)
 
@@ -193,5 +192,26 @@ host-tested in `ui/graphite/alert.hpp`; the view applies it on every `View::upda
   This is the first persisted setting; theme is still not persisted.
 - Evidence (2026-12-16, Linux): host `ux5_model_alert_{levels,hysteresis,cold,config}` and `ux5_model_formatting`
   pass; emulator case `alerts` (colours Dark/Light, hysteresis, cold rule, stale grey, disabled, panel controls and bounds,
-  panel closes on page change) passes with `render/states/badges/navigation/determinism/lifecycle`. Not observed: NVS
-  write/read on the device, touch feel, readability in the car, real-data behavior, effect of ~1 s core refresh on timeliness.
+  panel closes on page change) passes with `render/states/badges/navigation/determinism/lifecycle`.
+
+## 11. On-device & live vehicle acceptance (2026-12-17)
+
+Owner-verified on GUITION JC4880P443C_I_W (ESP32-P4 + ESP32-C6) with Vgate iCar Pro BLE (`IOS-Vlink`) in a live
+moving Honda BR-V (16 min 43 s continuous session recorded via the internal 4 MB FATFS USB Mass Storage logger,
+`vgate_014..016.log`, plus owner verification of follow-up checks):
+
+- **Boot & NVS persistence:** restored saved BLE peer (`LIVE_STANDBY`), display brightness (`40%`), and speed/RPM alert
+  thresholds across power cycles.
+- **BLE GATT & ELM327 init:** connected at `t = 4.0 s` (`MTU = 247`), completed full read-only init (`ATZ..ATDPN`) at
+  `t = 11.7 s` (`ELM327 v2.3`, `proto=A7`, `0x18daf110`, `cpid=0x67`), discovered 30 extended PIDs (`disc=DONE`) at
+  `t = 17.3 s`, and read VIN (`vin=READ`) at `t = 18.4 s` with zero VIN bytes written to flash logs.
+- **Moving-vehicle polling reliability:** `4,992 / 4,992` core polls and `1,194 / 1,194` extended polls (`6,186`
+  consecutive OBD transactions, ~160 ms avg, **0 errors, 0 timeouts, 0 BLE disconnects**) across `0–43 km/h`,
+  `713–1,830 RPM`, `83–87 °C` coolant, and `11.8–14.7 V` ECU voltage.
+- **Display, memory & stability:** zero heap/LVGL leak over `6,217` frames (`heap_I = 46,292 B`, `min_I = 39,424 B`,
+  `heap_E = 31.2 MB`, `lvgl_free = 169,448 B`, `objects = 314`). Enabling `CONFIG_LCD_DSI_ISR_CACHE_SAFE=y` eliminated
+  the periodic Dark Mode single-frame flash during SPI flash sector erases.
+- **Owner-confirmed UI & follow-up checks:** Graphite Bluetooth Device Manager, horizontal swipe navigation, Demo A
+  270° speedometer dial, Settings brightness stepper (`10–100%`), USB Mass Storage log retrieval (`USB3`), `Tier::Fast`
+  `8000 ms` freshness (eliminating `0104` stale dips), speed/RPM colour alerts, and ignition OFF → ON auto-reconnect
+  all passed owner acceptance on 2026-12-17.

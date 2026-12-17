@@ -1,13 +1,21 @@
 # Changelog
 
-## UX5 (unreleased, branch `feature/ux5-graphite-automotive`)
+## UX5 Graphite Automotive (2026-12-17, branch `feature/ux5-graphite-automotive`, ACCEPTED)
 
-Data layer: read-only PID catalog (42 Mode 01 PIDs + Mode 09 `0902`), ISO-TP multi-frame parsing, per-channel
-telemetry, readiness decode, RAM-only VIN, estimated fuel/trip derivation, host tests (`ux5_*`).
-UI: Graphite Automotive view (Drive cockpit, My Vehicle, Journeys, Health, Settings; Dark/Light) in `ui/graphite/`
-with Montserrat Bold fonts and the owner's car photo, emulator tests `UX5_*`. LivePoller: bitmap discovery, one-time VIN and budgeted extended PIDs (host-tested only). Firmware profile `BRVD_GRAPHITE_FIRMWARE` (builds; not flashed or run).
-UX5.7: speed/RPM colour alerts (amber/red, text marker at red, cold-engine rule, hysteresis), Settings panel, NVS-persisted thresholds (contract §10; host + emulator tested, not run on device). Owner tentatively accepted UX5.6 pending live data.
-Hardware behavior is unverified; see `docs/contracts/GRAPHITE_AUTOMOTIVE_UX5_CONTRACT.md`.
+- **Data layer & LivePoller:** read-only PID catalog (42 Mode 01 PIDs + Mode 09 `0902`), ISO-TP multi-frame parsing,
+  per-channel telemetry (`Tier::Fast` tuned to `8000 ms` from live vehicle logs), readiness decode, RAM-only VIN,
+  estimated fuel/trip derivation, bitmap discovery, budgeted extended PIDs, and NVS saved-peer auto-reconnect.
+- **Graphite Automotive UI (`BRVD_GRAPHITE_FIRMWARE`):** 5-page Dark/Light cockpit (Drive with 270° speedometer dial,
+  My Vehicle with owner Honda BR-V photo, Journeys, Health, Settings), horizontal swipe navigation, Graphite-styled
+  Bluetooth Device Manager, speed/RPM colour alerts with NVS-persisted thresholds, and Settings brightness stepper
+  (`10–100%` LEDC PWM on GPIO23, NVS-persisted).
+- **Persistent Vgate flash logger & display stability:** 4 MB wear-levelled FATFS partition (`brvd_log`) exposed as a
+  USB Mass Storage drive on the ESP32-P4 High-Speed USB OTG port (`USB3`) with VIN redaction and NimBLE write noise
+  filtering; `CONFIG_LCD_DSI_ISR_CACHE_SAFE=y` eliminates Dark Mode single-frame flashes during SPI flash writes.
+- **Live vehicle acceptance (2026-12-17):** verified on GUITION JC4880P443C_I_W (ESP32-P4 + ESP32-C6) + Vgate iCar Pro
+  BLE in a moving Honda BR-V (16m 43s continuous log, `4,992` core + `1,194` extended polls, 0 errors, 0 disconnects,
+  flat heap/LVGL memory over `6,217` frames), plus owner verification of alerts, brightness, swipe, USB logs, and
+  ignition OFF → ON auto-reconnect. See `docs/contracts/GRAPHITE_AUTOMOTIVE_UX5_CONTRACT.md` §11.
 
 ## P2.5.3 RC2 (2026-12-16)
 
