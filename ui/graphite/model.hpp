@@ -64,7 +64,7 @@ struct Journeys {
     std::array<JourneyBar, kJourneySlots> bars{};
     Field distance, drive_time, avg_fuel;              // KPI cards
     std::array<Field, kJourneyRows> rows{};            // avg/max speed, moving/idle, fuel, avg fuel, max rpm/coolant
-    std::array<char, 28> title{}, status{}, summary{}, range{};
+    std::array<char, 40> title{}, status{}, summary{}, range{};
     Tone status_tone{Tone::Muted};
     bool can_older{false}, can_newer{false}, live_selected{true}, history_empty{true};
 };

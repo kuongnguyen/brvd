@@ -256,7 +256,7 @@ Journeys present_journeys(const JourneyHistory* history, const Model& live, std:
         for (auto& f : j.rows) absent(f, absent_state);
         return j;
     }
-    char buf[24], a[12], b[12];
+    char buf[48], a[12], b[12];
     std::snprintf(buf, sizeof buf, "%.1f", record->distance_km()); fill(j.distance, buf);
     format_duration(record->engine_s, j.drive_time.text); j.drive_time.current = true; j.drive_time.state = "VALID";
     double value = 0;
