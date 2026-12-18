@@ -6,6 +6,8 @@
 #include "display_board.hpp"
 #include "live_poller.hpp"
 #include "vgate_logger.hpp"
+#include "wifi_graphite_view.hpp"
+#include "wifi_manager.hpp"
 #include "../ui/drive_focus/scenario_frames.hpp"   // simulator scenario recorder (header only)
 #include "../desktop/graphite_scene.hpp"          // synthetic fixtures (SAMPLE VIN) for SIMULATED mode only
 #include "view.hpp"
@@ -37,6 +39,8 @@ struct Firmware {
     brvd::bluetooth::SimulatedTransport simulated_link;
     brvd::bluetooth::GraphiteBluetoothView bluetooth{
         brvd_ble_discovery(), brvd_ble_gatt_transport(), simulated_link, &brvd_ble_peer_store()};
+    brvd::wifi::GraphiteWifiView wifi{
+        brvd_wifi_discovery(), brvd_wifi_station_transport(), &brvd_wifi_credential_store()};
     brvd::bluetooth::LivePoller poller{clock, brvd_ble_obd_transport()};
     brvd::TripAccumulator trip;
     brvd::gfx::Model model;
@@ -48,7 +52,7 @@ struct Firmware {
     lv_display_t* display{};
     void* pixels{};
     std::size_t scenario{}, index{};
-    std::uint32_t last_step{}, last_live_render{}, last_live_log{}, last_heartbeat{};
+    std::uint32_t last_step{}, last_live_render{}, last_live_log{}, last_heartbeat{}, last_wifi_sync{};
     std::uint32_t updates{}, unchanged{}, presses{}, releases{};
     brvd::display::Touch last_touch{};
     std::int64_t pending_update{}, present_us{}, max_present_us{}, data_to_present_us{}, max_latency_us{};
@@ -175,6 +179,15 @@ void select_scenario(Firmware& state, std::size_t selected) {
              state.result.signature, state.frames.count, state.result.checks);
 }
 
+void sync_wifi_settings(Firmware& state) {
+    char wifi_label[32]{};
+    char time_label[32]{};
+    state.wifi.settings_wifi_label(wifi_label, sizeof(wifi_label));
+    state.wifi.settings_time_label(time_label, sizeof(time_label));
+    state.view->set_wifi_status(wifi_label, state.wifi.connected());
+    state.view->set_time_text(time_label);
+}
+
 void render_snapshot(Firmware& state, const brvd::Snapshot& snapshot, bool force_refresh) {
     const auto previous_frames = state.board.frames();
     state.dirty_pixels = 0;
@@ -183,6 +196,7 @@ void render_snapshot(Firmware& state, const brvd::Snapshot& snapshot, bool force
     state.model = brvd::gfx::present(snapshot, state.trip.summary());
     state.view->update(state.model);
     state.bluetooth.set_badges(state.model.source_badge, state.model.ble_badge, state.model.obd_badge);
+    state.wifi.set_badges(state.model.source_badge, state.model.ble_badge, state.model.obd_badge);
     state.update_us = esp_timer_get_time() - state.pending_update;
     if (force_refresh || lv_screen_active() == state.main_screen) {
         const auto refresh_start = esp_timer_get_time();
@@ -310,13 +324,20 @@ extern "C" void app_main() {
     } else {
         update_view(*state);
     }
+    sync_wifi_settings(*state);
     ESP_ERROR_CHECK(state->view->bounds_ok() ? ESP_OK : ESP_ERR_INVALID_SIZE);
-    // Bluetooth manager is reached from Settings; no entry button on the main screen.
+    // Bluetooth and Wi-Fi managers are reached from Settings; no entry buttons on the main screen.
     state->bluetooth.mount(state->main_screen);
     state->bluetooth.set_badges(state->model.source_badge, state->model.ble_badge, state->model.obd_badge);
     state->view->on_bluetooth([](void* context) {
         auto* firmware = static_cast<Firmware*>(context);
         firmware->bluetooth.open(firmware->view->theme());
+    }, state);
+    state->wifi.mount(state->main_screen);
+    state->wifi.set_badges(state->model.source_badge, state->model.ble_badge, state->model.obd_badge);
+    state->view->on_wifi([](void* context) {
+        auto* firmware = static_cast<Firmware*>(context);
+        firmware->wifi.open(firmware->view->theme());
     }, state);
     auto* input = lv_indev_create();
     ESP_ERROR_CHECK(input ? ESP_OK : ESP_ERR_NO_MEM);
@@ -324,17 +345,25 @@ extern "C" void app_main() {
     lv_indev_set_display(input, state->display);
     lv_indev_set_user_data(input, state);
     lv_indev_set_read_cb(input, read_touch);
-    state->last_step = state->last_live_render = state->last_live_log = state->last_heartbeat = ticks();
+    state->last_step = state->last_live_render = state->last_live_log = state->last_heartbeat = state->last_wifi_sync = ticks();
     ESP_LOGI(kTag, "GRAPHITE_READY LVGL=9.4.0 GT911=0x%02x; mode=%s objects=%u",
              state->board.touch_address(), state->live_mode ? "LIVE_STANDBY" : "SIMULATED",
              state->view->object_count());
     if (!brvd_ble_start()) {
         ESP_LOGE(kTag, "BLE task creation failed; Graphite UI remains active");
     }
+    if (!brvd_wifi_start()) {
+        ESP_LOGE(kTag, "Wi-Fi task creation failed; Graphite UI remains active");
+    }
 
     for (;;) {
         const auto now = ticks();
         state->bluetooth.update(now);
+        state->wifi.update(now);
+        if (now - state->last_wifi_sync >= 500) {
+            sync_wifi_settings(*state);
+            state->last_wifi_sync = now;
+        }
 
         const bool sim_selected = state->bluetooth.simulated_mode();
         const bool link_ready = !sim_selected && brvd_ble_obd_transport().connected();

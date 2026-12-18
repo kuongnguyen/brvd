@@ -89,7 +89,7 @@ bool should_record_line(const char* line) {
     if (std::strstr(line, "Timing_us ")) return false;
     if (std::strstr(line, "Heartbeat ") && std::strstr(line, "mode=SIM")) return false;
     if (std::strstr(line, "GATT procedure initiated: write") || std::strstr(line, "att_handle=14 len=")) return false;
-    if (std::strstr(line, "BRVD_BLE") || std::strstr(line, "BRVD_LOG") ||
+    if (std::strstr(line, "BRVD_BLE") || std::strstr(line, "BRVD_WIFI") || std::strstr(line, "BRVD_LOG") ||
         std::strstr(line, "brvd_ux5") || std::strstr(line, "NimBLE")) {
         return true;
     }

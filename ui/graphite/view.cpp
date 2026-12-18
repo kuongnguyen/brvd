@@ -308,12 +308,14 @@ void View::build_settings(lv_obj_t* p) {
     for (int i = 0; i < 5; ++i) {
         const int y = 76 + i * 56;
         if (i > 0) box(p, 30, y - 6, 344, 1, &st_line_);
-        text(p, pg, names[i], &brvd_bold_16, &st_txt_, 30, y + 12, 170, 20);
+        text(p, pg, names[i], &brvd_bold_16, &st_txt_, 30, y + 12, i == 2 ? 64 : 170, 20);
     }
     text(p, pg, "Vgate iCar Pro BLE", &brvd_bold_14, &st_muted_, 204, 76 + 14, 170, 18, LV_TEXT_ALIGN_RIGHT);
     bluetooth_button_ = button(p, 274, 76 + 56 + 4, 100, 36, "OPEN", &brvd_bold_16);
     lv_obj_add_event_cb(bluetooth_button_, bluetooth_event, LV_EVENT_CLICKED, this);
-    text(p, pg, "NOT IMPLEMENTED", &brvd_bold_14, &st_muted_, 204, 76 + 112 + 14, 170, 18, LV_TEXT_ALIGN_RIGHT);
+    wifi_value_ = text(p, pg, "Disconnected", &brvd_bold_14, &st_muted_, 98, 76 + 112 + 14, 168, 18, LV_TEXT_ALIGN_RIGHT);
+    wifi_button_ = button(p, 274, 76 + 112 + 4, 100, 36, "OPEN", &brvd_bold_16);
+    lv_obj_add_event_cb(wifi_button_, wifi_event, LV_EVENT_CLICKED, this);
     source_value_ = text(p, pg, "--", &brvd_bold_14, &st_txt_, 204, 76 + 168 + 14, 170, 18, LV_TEXT_ALIGN_RIGHT);
     alert_buttons_[static_cast<std::size_t>(AlertAction::Open)] = button(p, 274, 76 + 224 + 4, 100, 36, "OPEN", &brvd_bold_16);
     card(p, 400, 40, 384, 320);
@@ -327,6 +329,7 @@ void View::build_settings(lv_obj_t* p) {
         if (i >= 2) {
             auto* val = text(p, pg, right_values[i], &brvd_bold_16, &st_txt_, 570, y + 10, 200, 20, LV_TEXT_ALIGN_RIGHT);
             if (i == 3) storage_value_ = val;
+            if (i == 4) time_value_ = val;
         }
     }
     for (int i = 0; i < 2; ++i) {
@@ -520,6 +523,8 @@ void View::apply_palette() {
         }
     }
     if (bluetooth_button_) lv_obj_set_style_text_color(lv_obj_get_child(bluetooth_button_, 0), color(c.accent), 0);
+    if (wifi_button_) lv_obj_set_style_text_color(lv_obj_get_child(wifi_button_, 0), color(c.accent), 0);
+    if (wifi_value_) lv_obj_set_style_text_color(wifi_value_, color(wifi_connected_ ? c.accent : c.muted), 0);
     for (auto* b : brightness_buttons_)
         if (b) lv_obj_set_style_text_color(lv_obj_get_child(b, 0), color(c.accent), 0);
     refresh_alerts();
@@ -568,6 +573,43 @@ void View::set_theme(Theme theme) {
 }
 void View::set_storage_text(const char* value) {
     if (storage_value_ && value) set_text(storage_value_, value);
+}
+void View::set_time_text(const char* value) {
+    if (!time_value_ || !value) return;
+    char buf[32]{};
+    std::snprintf(buf, sizeof buf, "%s", value);
+    const auto* font = lv_obj_get_style_text_font(time_value_, LV_PART_MAIN);
+    lv_point_t size{};
+    lv_text_get_size(&size, buf, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    std::size_t len = std::strlen(buf);
+    while (size.x > 196 && len > 3) {
+        --len;
+        buf[len - 2] = '.';
+        buf[len - 1] = '.';
+        buf[len] = '\0';
+        lv_text_get_size(&size, buf, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    }
+    set_text(time_value_, buf);
+}
+void View::set_wifi_status(const char* value, bool connected) {
+    if (!wifi_value_ || !value) return;
+    wifi_connected_ = connected;
+    char buf[40]{};
+    std::snprintf(buf, sizeof buf, "%s", value);
+    const auto* font = lv_obj_get_style_text_font(wifi_value_, LV_PART_MAIN);
+    lv_point_t size{};
+    lv_text_get_size(&size, buf, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    std::size_t len = std::strlen(buf);
+    while (size.x > 164 && len > 3) {
+        --len;
+        buf[len - 2] = '.';
+        buf[len - 1] = '.';
+        buf[len] = '\0';
+        lv_text_get_size(&size, buf, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    }
+    set_text(wifi_value_, buf);
+    const auto& c = palette(theme_);
+    lv_obj_set_style_text_color(wifi_value_, color(connected ? c.accent : c.muted), 0);
 }
 void View::set_brightness(std::uint8_t percent) {
     const int clamped = std::clamp<int>(percent, kMinBrightness, kMaxBrightness);
@@ -678,6 +720,10 @@ void View::swipe_event(lv_event_t* event) {
 void View::bluetooth_event(lv_event_t* event) {
     auto* view = static_cast<View*>(lv_event_get_user_data(event));
     if (view->bluetooth_cb_) view->bluetooth_cb_(view->bluetooth_ctx_);
+}
+void View::wifi_event(lv_event_t* event) {
+    auto* view = static_cast<View*>(lv_event_get_user_data(event));
+    if (view->wifi_cb_) view->wifi_cb_(view->wifi_ctx_);
 }
 
 bool View::bounds_ok() const {

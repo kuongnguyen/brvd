@@ -19,6 +19,8 @@ public:
     void step_page(int delta);
     void set_theme(Theme theme);
     void set_storage_text(const char* value);
+    void set_time_text(const char* value);
+    void set_wifi_status(const char* value, bool connected = false);
     // Display backlight brightness (10..100 %, step 10 %). set_brightness() is for boot-time load and never notifies.
     static constexpr std::uint8_t kMinBrightness = 10, kMaxBrightness = 100, kBrightnessStep = 10, kDefaultBrightness = 50;
     void set_brightness(std::uint8_t percent);
@@ -40,11 +42,13 @@ public:
     lv_obj_t* rpm_object() const noexcept { return rpm_; }
     Page page() const noexcept { return page_; }
     Theme theme() const noexcept { return theme_; }
-    // Settings -> Bluetooth manager. The host owns the device manager screen.
+    // Settings -> Bluetooth / Wi-Fi managers. The host owns the device manager screens.
     void on_bluetooth(void (*callback)(void*), void* context) noexcept { bluetooth_cb_ = callback; bluetooth_ctx_ = context; }
+    void on_wifi(void (*callback)(void*), void* context) noexcept { wifi_cb_ = callback; wifi_ctx_ = context; }
     lv_obj_t* nav_button(Page page) const noexcept { return nav_[static_cast<std::size_t>(page)]; }
     lv_obj_t* theme_button(Theme theme) const noexcept { return theme_buttons_[static_cast<std::size_t>(theme)]; }
     lv_obj_t* bluetooth_button() const noexcept { return bluetooth_button_; }
+    lv_obj_t* wifi_button() const noexcept { return wifi_button_; }
     bool bounds_ok() const;          // visible text fits its box and does not overlap
     unsigned object_count() const;
 private:
@@ -78,6 +82,7 @@ private:
     static void nav_event(lv_event_t* event);
     static void theme_event(lv_event_t* event);
     static void bluetooth_event(lv_event_t* event);
+    static void wifi_event(lv_event_t* event);
     static void gesture_event(lv_event_t* event);
     static void swipe_event(lv_event_t* event);
     static void alert_event(lv_event_t* event);
@@ -94,12 +99,15 @@ private:
     void (*brightness_cb_)(void*, std::uint8_t){nullptr};
     void* brightness_ctx_{nullptr};
     lv_obj_t* bluetooth_button_{nullptr};
+    lv_obj_t* wifi_button_{nullptr};
     Page page_{Page::Drive};
     Theme theme_{Theme::Dark};
     Model model_{};
     bool have_model_{false};
     void (*bluetooth_cb_)(void*){nullptr};
     void* bluetooth_ctx_{nullptr};
+    void (*wifi_cb_)(void*){nullptr};
+    void* wifi_ctx_{nullptr};
     AlertConfig alerts_{};
     Level speed_level_{Level::Normal}, rpm_level_{Level::Normal};
     bool alerts_open_{false};
@@ -128,8 +136,11 @@ private:
     lv_obj_t *mil_{nullptr}, *dtc_{nullptr};
     lv_obj_t *warmups_{nullptr}, *dist_clear_{nullptr}, *fuel_system_{nullptr}, *stft_{nullptr}, *ltft_{nullptr};
     std::array<lv_obj_t*, kMonitorCount> ready_since_{}, ready_cycle_{};
+    lv_obj_t* wifi_value_{nullptr};
+    bool wifi_connected_{false};
     lv_obj_t* source_value_{nullptr};
     lv_obj_t* storage_value_{nullptr};
+    lv_obj_t* time_value_{nullptr};
     lv_obj_t* backing_{nullptr};
     lv_point_t swipe_start_{};
     bool swipe_active_{false};

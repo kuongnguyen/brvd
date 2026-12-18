@@ -57,7 +57,7 @@ Source of truth: `brvd/catalog.hpp` (`components/brvd_obd/catalog.cpp`).
 | My Vehicle | photo, profile, VIN (once), live rows, odometer = NOT AVAILABLE | channels, `0902` |
 | Journeys | current trip only (one boot = one trip, monotonic time); history/7-day chart = empty state (no storage, time unverified) | derived |
 | Health | MIL, DTC count, readiness table (0101/0141), warm-ups, distance since clear, fuel system status, O2/trim; read-only | `0101 0141 0130 0131 01 03 …` |
-| Settings | theme (real), Bluetooth manager (moved here), Wi-Fi etc. locked NOT IMPLEMENTED; Time: Unverified, Storage: Not connected | — |
+| Settings | theme (real), brightness, Bluetooth manager, Wi-Fi STA manager + SNTP time (`Unverified` until synced), storage state | NVS, `brvd_ble`, `brvd_wifi`, `brvd_log` |
 
 States per widget: normal, disconnected, stale, timeout, unsupported (`NOT SUPPORTED`), empty.
 
@@ -164,6 +164,19 @@ no fuel level, range or price. Implemented in `brvd/derived.hpp`.
 - Display brightness control (UX5.11): Settings → DISPLAY AND SYSTEM includes a `Brightness` stepper (`-` / `10%–100%`
   / `+`, step `10%`, default `50%`; minimum `10%` prevents accidental blackout while driving). Changes apply immediately
   via `Board::backlight()` (LEDC 5 kHz PWM on GPIO23) and persist to NVS (`brvd_ux5`/`bright`) after a 2 s debounce.
+- Wi-Fi Station manager & SNTP time sync (UX5.12, `firmware/brvd_wifi/`, `main/wifi_graphite_view.{hpp,cpp}`): adds
+  Wi-Fi STA connectivity over the ESP32-C6 co-processor (`esp_wifi_remote` / `esp_hosted` SDIO, `WIFI_PS_MIN_MODEM`
+  preserved for 2.4 GHz BLE OBD coexistence; OBD-II remains strictly on Vgate BLE, never Wi-Fi ELM327). Reached via
+  Settings → Wi-Fi → `OPEN`: `ON`/`OFF` radio switch, paged AP scan (hidden SSIDs filtered, multi-BSSID deduplicated by
+  strongest RSSI), 4-layer ASCII virtual keyboard (`0x20–0x7E`, 8–63 chars WPA/WPA2/WPA3 PSK; 802.1X marked
+  unsupported), NVS persistence (`brvd_wifi`/`creds` + `enabled`, saved only after successful connection; passwords
+  never logged to serial or flash), calm auto-reconnect (`5 s` initial, `15 s` steady), and SNTP sync (`pool.ntp.org`,
+  UTC+7 `YYYY-MM-DD HH:MM`) updating Settings → Time (`Unverified` → `Syncing NTP...` → verified timestamp).
+  `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y` routes dynamic Wi-Fi/lwIP buffers to external PSRAM first. Observed
+  2026-12-17 (Linux): host CTest `46/46` (`ux5_wifi_manager` incl. production `wifi_manager.cpp` + NVS/privacy checks)
+  and LVGL 9.4.0 emulator CTest `8/8` (`UX5_render`, `states`, `badges`, `navigation`, `alerts`, `wifi`, `determinism`,
+  `lifecycle`) PASS. Unverified in this environment (ESP-IDF v6.1.1 toolchain not installed on host VM): `esp32p4`
+  firmware binary build (`idf.py -B build-ux5 build`) and physical ESP32-P4/C6 Wi-Fi + live BLE OBD coexistence.
 - Observed 2026-12-16 (Linux, ESP-IDF v6.1.1, esp32p4): both profiles configure and **build** — Graphite
   `brvd.bin` 0x14B040 B (35 % of the 2 MB slot free), Drive Focus 0x14F0D0 B; emulator `render` still passes after the one
   format-cast fix in `view.cpp`. Not observed: boot, display, touch, BLE, timing, free internal heap, LVGL pool use

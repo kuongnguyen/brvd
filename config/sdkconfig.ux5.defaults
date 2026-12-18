@@ -15,3 +15,5 @@ CONFIG_TINYUSB_MSC_BUFSIZE=8192
 CONFIG_TINYUSB_RHPORT_HS=y
 # Keep MIPI-DSI ISR cache-safe so SPI flash sector erases (FATFS logger / NVS) do not cause single-frame flashes.
 CONFIG_LCD_DSI_ISR_CACHE_SAFE=y
+# Prefer 32 MB external PSRAM for Wi-Fi / lwIP dynamic buffers to preserve internal DMA SRAM headroom.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
