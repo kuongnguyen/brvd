@@ -401,6 +401,86 @@ void flush() {
 
 StorageState state() { return g_state.load(); }
 
+namespace {
+constexpr char kJourneysPath[] = "/logs/journeys.csv";
+constexpr char kJourneysTemp[] = "/logs/journeys.new";
+constexpr char kHealthLogPath[] = "/logs/health.csv";
+struct FileLock {
+    bool held{false};
+    FileLock() { held = g_file_mutex && g_state.load() == StorageState::Recording &&
+                        xSemaphoreTake(g_file_mutex, pdMS_TO_TICKS(1000)) == pdTRUE; }
+    ~FileLock() { if (held) xSemaphoreGive(g_file_mutex); }
+    // The USB claim can arrive while we wait for the mutex.
+    bool ok() const { return held && g_state.load() == StorageState::Recording; }
+};
+}
+
+bool journeys_append(const char* data, unsigned length) {
+    if (!data || length == 0) return false;
+    FileLock lock;
+    if (!lock.ok()) return false;
+    FILE* file = std::fopen(kJourneysPath, "a");
+    if (!file) return false;
+    const bool wrote = std::fwrite(data, 1, length, file) == length;
+    const bool closed = std::fclose(file) == 0;     // close flushes to the wear-levelled FAT
+    return wrote && closed;
+}
+
+int journeys_load(void (*callback)(void*, const char*), void* context) {
+    if (!callback) return -1;
+    FileLock lock;
+    if (!lock.ok()) return -1;
+    FILE* file = std::fopen(kJourneysPath, "r");
+    if (!file) return 0;                            // mounted but no history yet
+    char line[160];
+    int lines = 0;
+    while (std::fgets(line, sizeof line, file)) {
+        std::size_t n = std::strlen(line);
+        if (n == sizeof line - 1 && line[n - 1] != '\n') {   // over-long line: skip the rest of it
+            int ch;
+            while ((ch = std::fgetc(file)) != EOF && ch != '\n') {}
+            continue;
+        }
+        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
+        if (n == 0) continue;
+        callback(context, line);
+        ++lines;
+    }
+    std::fclose(file);
+    return lines;
+}
+
+bool journeys_rewrite(const char* data, unsigned length) {
+    if (!data) return false;
+    FileLock lock;
+    if (!lock.ok()) return false;
+    FILE* file = std::fopen(kJourneysTemp, "w");
+    if (!file) return false;
+    const bool wrote = length == 0 || std::fwrite(data, 1, length, file) == length;
+    const bool closed = std::fclose(file) == 0;
+    if (!wrote || !closed) { unlink(kJourneysTemp); return false; }
+    unlink(kJourneysPath);
+    return std::rename(kJourneysTemp, kJourneysPath) == 0;
+}
+
+bool health_log_append(const char* header, const char* data, unsigned length) {
+    if (!data || length == 0) return false;
+    FileLock lock;
+    if (!lock.ok()) return false;
+    struct stat st{};
+    const bool need_header = header && *header && (stat(kHealthLogPath, &st) != 0 || st.st_size == 0);
+    FILE* file = std::fopen(kHealthLogPath, "a");
+    if (!file) return false;
+    bool ok = true;
+    if (need_header) {
+        const std::size_t hlen = std::strlen(header);
+        ok = std::fwrite(header, 1, hlen, file) == hlen;
+    }
+    if (ok) ok = std::fwrite(data, 1, length, file) == length;
+    const bool closed = std::fclose(file) == 0;
+    return ok && closed;
+}
+
 const char* state_label() {
     switch (g_state.load()) {
     case StorageState::Recording: return "Internal 4MB";

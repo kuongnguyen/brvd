@@ -26,6 +26,10 @@ struct TripSummary {
     bool avg_valid{false};          // fuel_distance_km >= kMinAvgDistanceKm
     double avg_l100{0};
     std::optional<double> rate_lph; // current estimated fuel rate (empty when not computable)
+    double max_speed_kmh{0};        // peak of valid speed samples
+    double max_rpm{0};              // peak of valid RPM samples
+    double peak_coolant_c{0};       // peak of valid coolant samples (meaningful only when has_coolant)
+    bool has_coolant{false};
 };
 constexpr double kEngineRunningRpm = 400.0;
 constexpr double kMovingKmh = 1.0;

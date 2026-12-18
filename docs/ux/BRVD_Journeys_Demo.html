@@ -1,0 +1,117 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BRVD Journeys demo</title>
+<style>
+/* Tokens = GRAPHITE_AUTOMOTIVE_UX5_CONTRACT section 2 (+ warn/danger from section 7). Radius 12. */
+*{box-sizing:border-box}
+body{margin:0;background:#202830;color:#eaf3f7;font:16px Montserrat,Arial,sans-serif;display:grid;justify-content:center;padding:20px;gap:12px}
+button{font:inherit;cursor:pointer;touch-action:manipulation}
+.toolbar{display:flex;justify-content:space-between;align-items:center;font-size:13px;gap:12px;flex-wrap:wrap;width:800px;max-width:100%}
+.toolbar button{background:#0d1d29;color:#fff;border:1px solid #29404e;border-radius:8px;padding:8px 12px}
+.toolbar button.on{border-color:#19cbe7;color:#19cbe7}
+#frame{width:800px;height:480px;background:var(--bg);color:var(--text);display:grid;grid-template-rows:48px 1fr 60px;overflow:hidden;
+--bg:#07111a;--panel:#0d1d29;--text:#ebf3f7;--muted:#9cb3c0;--accent:#19cbe7;--line:#29404e;--warn:#f0b429;--danger:#ff6b6b;--track:#1a2d3b;--radius:12px}
+#frame.light{--bg:#e8eef2;--panel:#fff;--text:#152b38;--muted:#506775;--accent:#007c95;--line:#c5d4dd;--warn:#9a5b00;--danger:#c62828;--track:#dbe5ea}
+header,nav{display:flex;align-items:center;justify-content:space-between;padding:0 16px}
+header{border-bottom:1px solid var(--line)}
+nav{border-top:1px solid var(--line);gap:8px}
+.badges{display:flex;gap:6px}
+.badge{font-size:12px;font-weight:700;border:1px solid var(--line);border-radius:6px;padding:3px 8px;color:var(--muted);letter-spacing:.5px}
+.badge.live{color:var(--accent);border-color:var(--accent)}
+small,.muted{color:var(--muted)}
+nav button{flex:1;height:48px;font-weight:700;border:0;border-radius:8px;background:transparent;color:var(--muted)}
+nav button.active{color:var(--accent);background:var(--panel)}
+main{padding:6px 16px 0;min-height:0;display:flex;flex-direction:column;gap:10px}
+.title{display:flex;justify-content:space-between;align-items:center;height:28px}
+.title h2{font-size:22px;margin:0}
+.title .sum{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px;min-width:0;position:relative}
+.kpi{height:84px}
+.kpi small{font-size:12px;font-weight:700;letter-spacing:.6px}
+.val{font-size:30px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums;line-height:1.15}
+.val u{text-decoration:none;font-size:14px;color:var(--muted);font-weight:700;margin-left:4px}
+.tag{position:absolute;right:12px;top:10px;font-size:11px;font-weight:700;color:var(--warn);border:1px solid var(--warn);border-radius:5px;padding:1px 6px}
+.low{display:grid;grid-template-columns:372px 1fr;gap:12px;height:224px}
+.low h3{margin:0;font-size:12px;letter-spacing:.6px;color:var(--muted)}
+.chart{display:flex;height:112px;margin-top:6px;border-bottom:1px solid var(--line);gap:2px}
+.col{flex:1;border:0;background:transparent;color:var(--text);padding:0;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;min-width:48px;border-radius:6px;position:relative}
+.col .v{font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;margin-bottom:3px}
+.col .bar{width:24px;border-radius:4px 4px 0 0;background:var(--track);border:2px solid var(--muted);border-bottom:0;min-height:4px}
+.col.live .bar{background:repeating-linear-gradient(45deg,transparent 0 4px,var(--accent) 4px 6px);border-color:var(--accent)}
+.col.sel .bar{background:var(--accent);border-color:var(--accent)}
+.col.sel.live .bar{background:repeating-linear-gradient(45deg,var(--accent) 0 4px,#0000 4px 6px)}
+.col.sel{background:color-mix(in srgb,var(--accent) 12%,transparent)}
+.col:focus-visible,.pg button:focus-visible,.ctl:focus-visible,nav button:focus-visible{outline:3px solid var(--accent);outline-offset:-3px}
+.col:active .bar{transform:scaleY(.97)}
+.xl{display:flex;gap:2px}
+.xl span{flex:1;min-width:48px;text-align:center;font-size:12px;font-weight:700;color:var(--muted);padding-top:3px}
+.xl span.sel{color:var(--accent)}
+.pg{display:flex;align-items:center;justify-content:space-between;margin-top:8px}
+.pg button,.ctl{height:48px;min-width:48px;border-radius:8px;border:1px solid var(--line);background:transparent;color:var(--text);font-weight:700}
+.pg button:disabled{opacity:.4;cursor:default}
+.pg .live{padding:0 14px;color:var(--accent);border-color:var(--accent)}
+.pg .live.off{opacity:.4}
+.pg .rng{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;text-align:center;line-height:1.3}
+.row{display:flex;justify-content:space-between;align-items:center;height:36px;border-bottom:1px solid var(--line)}
+.row:last-child{border:0}
+.row span{font-size:14px;font-weight:700}
+.row b{font-size:18px;font-variant-numeric:tabular-nums}
+.row b i{font-style:normal;font-size:12px;color:var(--muted);margin-left:4px}
+.hd{display:flex;justify-content:space-between;align-items:center;margin-bottom:2px}
+.hd em{font-style:normal;font-size:12px;font-weight:700;color:var(--accent)}
+.empty{height:100%;display:grid;place-content:center;text-align:center;gap:6px}
+.empty b{color:var(--warn);font-size:16px}.empty small{font-size:13px}
+.state-stale .val,.state-stale .row b{color:var(--muted)}
+.note{max-width:800px;font-size:13px;color:#c1cbd2;line-height:1.5}
+@media(prefers-reduced-motion:no-preference){.bar{transition:height .2s ease-out}.col{transition:background .15s}}
+</style>
+<div class="toolbar"><span>BRVD / JOURNEYS DEMO (UX5 branch feature/ux5-journeys)</span>
+<div id="tb"></div></div>
+<div id="frame"><header><b>BRVD <span class="accent" style="color:var(--accent)">&#9679;</span></b><small>HONDA BR-V</small><div class="badges"><span class="badge" id="b1">SIMULATED</span><span class="badge" id="b2">BLE OFF</span><span class="badge" id="b3">OBD MOCK</span></div></header>
+<main id="screen" aria-live="polite"></main><nav id="nav" aria-label="Pages"></nav></div>
+<div class="note">Reference for the Journeys screen only. Every trip value below is <b>SAMPLE</b> telemetry, never a vehicle measurement. Fuel is ESTIMATED (MAF based, contract section 5). Time is unverified, so trips are numbered, not dated. Tap a bar to inspect a trip; arrows page through history; LIVE returns to the current trip. Layout: 800x480, header 48, content 372, nav 60, targets &gt;= 48 px, no scroll, swipe left/right stays reserved for page change.</div>
+<script>
+const names=['Drive','My Vehicle','Journeys','Health','Settings'];
+// id, km, min total, moving min, avg, max kmh, fuel L, maxRPM, peak coolant
+const T=[[17,6.2,14,10,26.6,58,0.52,3050,88],[18,31.4,48,41,38.3,92,2.31,3480,90],[19,12.8,25,17,30.7,64,1.05,2910,87],[20,3.1,9,6,20.7,41,0.31,2650,76],[21,48.9,62,55,53.3,104,3.40,3920,91],
+[22,24.6,38,29,38.8,76,1.92,3120,89],[23,9.4,21,13,26.9,55,0.88,2780,85],[24,56.2,71,64,52.6,98,3.77,3600,92],[25,15.7,33,22,28.5,62,1.31,3010,88],[26,22.3,40,30,33.5,71,1.79,3260,89],[27,7.8,18,11,26.0,52,0.69,2700,82]];
+const LIVE={id:28,km:3.4,min:7,mov:5,avg:29.1,max:61,fuel:0.27,rpm:2840,cool:84,live:true};
+let st={light:false,state:'normal',sel:'live',off:0};
+const trips=()=>st.state==='empty'?[]:T.map(a=>({id:a[0],km:a[1],min:a[2],mov:a[3],avg:a[4],max:a[5],fuel:a[6],rpm:a[7],cool:a[8]}));
+const all=()=>[...trips(),LIVE];
+const f1=x=>x.toFixed(1),dur=m=>m>=60?Math.floor(m/60)+'h '+String(m%60).padStart(2,'0')+'m':m+'m';
+const l100=t=>t.km>=0.1?f1(t.fuel/t.km*100):'--';
+function view(){const a=all(),n=a.length,win=7,maxOff=Math.max(0,n-win);st.off=Math.min(Math.max(st.off,0),maxOff);
+ const end=n-st.off,start=Math.max(0,end-win),vis=a.slice(start,end);
+ const cur=st.sel==='live'?LIVE:(a.find(t=>t.id===st.sel)||LIVE);
+ const stale=st.state==='stale'&&cur.live; const q=v=>stale?'--':v;
+ const mx=Math.max(...a.map(t=>t.km),1);
+ const totKm=a.reduce((s,t)=>s+t.km,0);
+ const kpi=(l,v,u,tag)=>`<div class="card kpi ${stale?'state-stale':''}"><small>${l}</small>${tag?`<span class="tag">${tag}</span>`:''}<div class="val">${v}<u>${u}</u></div></div>`;
+ const row=(l,v,u)=>`<div class="row"><span>${l}</span><b>${v}<i>${u}</i></b></div>`;
+ const bars=vis.map(t=>`<button class="col ${t.live?'live':''} ${t.id===cur.id?'sel':''}" data-id="${t.live?'live':t.id}" aria-label="Trip ${t.id}${t.live?' live':''}, ${f1(t.km)} kilometres" aria-pressed="${t.id===cur.id}"><span class="v">${f1(t.km)}</span><span class="bar" style="height:${Math.max(4,t.km/mx*74)}px"></span></button>`).join('');
+ const xl=vis.map(t=>`<span class="${t.id===cur.id?'sel':''}">${t.live?'LIVE':'#'+t.id}</span>`).join('');
+ const hist=st.state==='empty'?`<div class="empty"><b>NO SAVED TRIPS YET</b><small>A trip is saved after a LIVE OBD drive of 0.2 km or more.<br>Time unverified, trips are numbered.</small></div>`:`<div class="chart">${bars}</div><div class="xl">${xl}</div>`;
+ const rng=st.state==='empty'?'':`#${vis[0].id} - ${vis[vis.length-1].id===28?'LIVE':'#'+vis[vis.length-1].id}<br>of ${n} trips`;
+ const left=`<div class="card"><div class="hd"><h3>RECENT TRIPS - KM</h3><span class="tag" style="position:static">SAMPLE</span></div>${hist}
+ <div class="pg"><button id="prev" aria-label="Older trips" ${st.off>=maxOff?'disabled':''}>&lt;</button><span class="rng">${rng}</span><button id="next" aria-label="Newer trips" ${st.off<=0?'disabled':''}>&gt;</button><button class="live ${cur.live?'off':''}" id="golive">LIVE</button></div></div>`;
+ const right=`<div class="card ${stale?'state-stale':''}"><div class="hd"><h3>${cur.live?'THIS TRIP (SINCE POWER-ON)':'TRIP #'+cur.id}</h3>${stale?'<em style="color:var(--warn)">STALE</em>':'<em>'+(cur.live?'RECORDING':'SAVED')+'</em>'}</div>
+ ${row('Avg / max speed',q(Math.round(cur.avg)+' / '+cur.max),'km/h')}${row('Moving / idle',q(dur(cur.mov)+' / '+dur(cur.min-cur.mov)),'')}${row('Fuel used (EST.)',q(cur.fuel.toFixed(2)),'L')}${row('Avg fuel (EST.)',q(l100(cur)),'L/100km')}${row('Max RPM / peak coolant',q(cur.rpm+' / '+cur.cool),'C')}</div>`;
+ document.querySelector('#screen').innerHTML=`<div class="title"><h2>Journeys</h2><span class="sum">${n} trips, ${Math.round(totKm)} km total (sample)</span></div>
+ <div class="kpis">${kpi('DISTANCE',q(f1(cur.km)),'km',cur.live?'':'')}${kpi('DRIVE TIME',q(dur(cur.min)),'')}${kpi('AVG CONSUMPTION',q(l100(cur)),'L/100km','EST.')}</div>
+ <div class="low">${left}${right}</div>`;
+ const $=id=>document.getElementById(id);
+ document.querySelectorAll('.col').forEach(b=>b.onclick=()=>{st.sel=b.dataset.id==='live'?'live':+b.dataset.id;view()});
+ if($('prev'))$('prev').onclick=()=>{st.off++;view()};$('next').onclick=()=>{st.off--;view()};$('golive').onclick=()=>{st.sel='live';st.off=0;view()};
+}
+function chrome(){
+ document.querySelector('#nav').innerHTML=names.map((n,i)=>`<button class="${i===2?'active':''}" ${i===2?'aria-current="page"':''}>${n}</button>`).join('');
+ const live=st.state!=='demo';
+ document.querySelector('#tb').innerHTML=[['normal','Normal'],['stale','Live stale'],['empty','No history']].map(([k,l])=>`<button class="${st.state===k?'on':''}" data-s="${k}">${l}</button>`).join(' ')+' <button data-t="0" class="'+(st.light?'':'on')+'">Dark</button> <button data-t="1" class="'+(st.light?'on':'')+'">Light</button>';
+ document.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>{st.state=b.dataset.s;st.sel='live';st.off=0;chrome();view()});
+ document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{st.light=b.dataset.t==='1';document.querySelector('#frame').classList.toggle('light',st.light);chrome()});
+ const L=st.state==='stale';
+ const set=(id,t,on)=>{const e=document.getElementById(id);e.textContent=t;e.classList.toggle('live',on)};
+ set('b1',L?'LIVE OBD':'SIMULATED',L);set('b2',L?'BLE ON':'BLE OFF',L);set('b3',L?'OBD LIVE':'OBD MOCK',L);
+}
+chrome();view();
+</script>

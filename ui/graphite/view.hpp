@@ -1,5 +1,6 @@
 #pragma once
 #include "alert.hpp"
+#include "model.hpp"
 #include "theme.hpp"
 #include <lvgl.h>
 #include <array>
@@ -26,6 +27,15 @@ public:
     void on_brightness_changed(void (*callback)(void*, std::uint8_t), void* context) noexcept {
         brightness_cb_ = callback; brightness_ctx_ = context;
     }
+    // Idle auto screen-off timeout in minutes (0 = OFF, 1, 3, 5, 10; default 3). set_sleep_minutes() never notifies.
+    static constexpr std::array<std::uint8_t, 5> kSleepPresets{{0, 1, 3, 5, 10}};
+    static constexpr std::uint8_t kDefaultSleepMinutes = 3;
+    static std::uint8_t sanitize_sleep_minutes(std::uint8_t minutes) noexcept;
+    void set_sleep_minutes(std::uint8_t minutes);
+    std::uint8_t sleep_minutes() const noexcept { return sleep_minutes_; }
+    void on_sleep_changed(void (*callback)(void*, std::uint8_t), void* context) noexcept {
+        sleep_cb_ = callback; sleep_ctx_ = context;
+    }
     // Speed / RPM colour alerts (contract section 10). set_alerts() is for boot-time load and never notifies.
     enum class AlertAction : std::uint8_t { Open, Back, Enable, Preset0, Preset1, Preset2, Preset3, Preset4,
                                             SpeedMinus, SpeedPlus, CautionMinus, CautionPlus, AlarmMinus, AlarmPlus, Cold, Count };
@@ -47,23 +57,44 @@ public:
     lv_obj_t* bluetooth_button() const noexcept { return bluetooth_button_; }
     bool bounds_ok() const;          // visible text fits its box and does not overlap
     unsigned object_count() const;
+    // Health page: CODES (MIL + stored DTC list from Mode 03), READY (readiness table), ENGINE (since-clear values).
+    enum class HealthTab : std::uint8_t { Codes, Ready, Engine, Count };
+    static constexpr std::size_t kDtcPerPage = 6;
+    void set_health_tab(HealthTab tab);
+    HealthTab health_tab() const noexcept { return health_tab_; }
+    lv_obj_t* health_button(int action) const noexcept { return health_buttons_[static_cast<std::size_t>(action)]; }   // 0..2 tabs, 3 older, 4 newer
+    lv_obj_t* health_save_button() const noexcept { return health_save_button_; }
+    void on_health_save(void (*callback)(void*), void* context) noexcept { health_save_cb_ = callback; health_save_ctx_ = context; }
+    void set_health_save_status(const char* text, Tone tone = Tone::Accent);
+    void refresh_health();
+    // Journeys page. The history is owned by the host and must outlive the view; nullptr = no saved trips.
+    // Selection is by trip id (0 = live trip). Call refresh_journeys() after the host changed the history.
+    static constexpr int kJourneyOlder = 7, kJourneyNewer = 8, kJourneyLive = 9;   // action indices after the 7 slots
+    void set_history(const JourneyHistory* history);
+    void refresh_journeys();
+    const Journeys& journeys() const noexcept { return journeys_; }
+    lv_obj_t* journey_button(int action) const noexcept { return journey_buttons_[static_cast<std::size_t>(action)]; }
 private:
-    struct Label { lv_obj_t* object; int x, y, w, h; int page; };   // absolute coordinates; page -1 = always visible
+    struct Label { lv_obj_t* object; int x, y, w, h; int page; int group{-1}; };   // absolute coordinates; page -1 = always visible; group = sub-view of a page (-1 none)
     struct Metric { lv_obj_t* value; lv_obj_t* tag; lv_obj_t* bar{nullptr}; int bar_w{0}; };
     struct NavContext { View* view; int index; };
     lv_obj_t* text(lv_obj_t* parent, int page, const char* value, const lv_font_t* font, lv_style_t* color,
                    int x, int y, int w, int h, lv_text_align_t align = LV_TEXT_ALIGN_LEFT);
     lv_obj_t* button(lv_obj_t* parent, int x, int y, int w, int h, const char* caption, const lv_font_t* font, int page = 4);
     lv_obj_t* box(lv_obj_t* parent, int x, int y, int w, int h, lv_style_t* style);
+    lv_obj_t* icon(lv_obj_t* parent, const lv_image_dsc_t* src, int x, int y, lv_style_t* style);
     lv_obj_t* card(lv_obj_t* parent, int x, int y, int w, int h);
     Metric metric(lv_obj_t* parent, int page, int x, int y, int w, int h, const char* name, const char* unit,
-                  bool with_bar = false);
+                  bool with_bar = false, const lv_image_dsc_t* ic = nullptr);
     void build_header();
     void build_nav();
     void build_drive(lv_obj_t* page);
     void build_vehicle(lv_obj_t* page);
     void build_journeys(lv_obj_t* page);
     void build_health(lv_obj_t* page);
+    void build_health_codes(lv_obj_t* group);
+    void build_health_ready(lv_obj_t* group);
+    void build_health_engine(lv_obj_t* group);
     void build_settings(lv_obj_t* page);
     void build_alerts(lv_obj_t* settings_page);
     void refresh_alerts();
@@ -82,10 +113,16 @@ private:
     static void swipe_event(lv_event_t* event);
     static void alert_event(lv_event_t* event);
     static void brightness_event(lv_event_t* event);
+    static void sleep_event(lv_event_t* event);
+    static void journey_event(lv_event_t* event);
+    static void health_event(lv_event_t* event);
+    static void health_save_event(lv_event_t* event);
+    void journey_action(int action);
+    void health_action(int action);
 
     lv_obj_t* screen_{nullptr};
     lv_obj_t* root_{nullptr};
-    std::array<lv_obj_t*, static_cast<std::size_t>(Page::Count)> pages_{}, nav_{};
+    std::array<lv_obj_t*, static_cast<std::size_t>(Page::Count)> pages_{}, nav_{}, nav_icons_{};
     std::array<lv_obj_t*, 2> theme_buttons_{};
     std::array<lv_obj_t*, 2> brightness_buttons_{};
     std::array<NavContext, 2> brightness_context_{};
@@ -93,6 +130,12 @@ private:
     std::uint8_t brightness_{kDefaultBrightness};
     void (*brightness_cb_)(void*, std::uint8_t){nullptr};
     void* brightness_ctx_{nullptr};
+    std::array<lv_obj_t*, 2> sleep_buttons_{};
+    std::array<NavContext, 2> sleep_context_{};
+    lv_obj_t* sleep_value_{nullptr};
+    std::uint8_t sleep_minutes_{kDefaultSleepMinutes};
+    void (*sleep_cb_)(void*, std::uint8_t){nullptr};
+    void* sleep_ctx_{nullptr};
     lv_obj_t* bluetooth_button_{nullptr};
     Page page_{Page::Drive};
     Theme theme_{Theme::Dark};
@@ -115,7 +158,7 @@ private:
     std::array<NavContext, 2> theme_context_{};
     // styles
     lv_style_t st_bg_, st_card_, st_hero_card_, st_line_, st_txt_, st_muted_, st_accent_, st_warn_, st_track_, st_fill_,
-               st_nav_idle_, st_nav_on_, st_backing_, st_dot_, st_button_;
+               st_nav_idle_, st_nav_on_, st_backing_, st_dot_, st_button_, st_icon_muted_, st_icon_accent_;
     // widgets updated from the model
     lv_obj_t *source_badge_{nullptr}, *ble_badge_{nullptr}, *obd_badge_{nullptr};
     Metric coolant_{}, voltage_{}, load_{}, trip_{}, drive_time_{}, fuel_rate_{};
@@ -123,10 +166,32 @@ private:
     lv_obj_t *speed_{nullptr}, *speed_tag_{nullptr}, *rpm_{nullptr}, *rpm_tag_{nullptr}, *rpm_fill_{nullptr};
     lv_obj_t* vin_{nullptr};
     std::array<lv_obj_t*, kVehicleRows> vehicle_values_{}, vehicle_units_{};
-    Metric distance_{}, journey_time_{}, avg_speed_{};
-    lv_obj_t *fuel_used_{nullptr}, *avg_consumption_{nullptr}, *moving_time_{nullptr};
+    Metric distance_{}, journey_time_{}, avg_fuel_{};
+    std::array<lv_obj_t*, 10> journey_buttons_{};            // 7 chart slots, older, newer, LIVE
+    std::array<NavContext, 10> journey_context_{};
+    std::array<lv_obj_t*, kJourneySlots> journey_bar_{}, journey_value_{}, journey_label_{};
+    std::array<lv_obj_t*, kJourneyRows> journey_rows_{};
+    lv_obj_t *journey_title_{nullptr}, *journey_status_{nullptr}, *journey_summary_{nullptr}, *journey_range_{nullptr};
+    lv_obj_t *journey_empty_{nullptr}, *journey_hint_{nullptr};
+    const JourneyHistory* history_{nullptr};
+    std::uint32_t journey_sel_{0};
+    int journey_off_{0};
+    Journeys journeys_{};
     lv_obj_t *mil_{nullptr}, *dtc_{nullptr};
-    lv_obj_t *warmups_{nullptr}, *dist_clear_{nullptr}, *fuel_system_{nullptr}, *stft_{nullptr}, *ltft_{nullptr};
+    Metric warmups_{}, dist_clear_{}, fuel_system_{}, stft_{}, ltft_{}, dist_mil_{};
+    std::array<lv_obj_t*, 5> health_buttons_{};              // 3 tabs, DTC older, DTC newer
+    std::array<NavContext, 5> health_context_{};
+    std::array<lv_obj_t*, 3> health_group_{};
+    std::array<lv_obj_t*, kDtcPerPage> dtc_code_{}, dtc_category_{};
+    std::array<lv_obj_t*, 2> dtc_dividers_{};
+    lv_obj_t *dtc_status_{nullptr}, *dtc_message_{nullptr}, *dtc_reason_{nullptr}, *dtc_range_{nullptr}, *ready_summary_{nullptr};
+    lv_obj_t *health_save_button_{nullptr}, *health_save_status_{nullptr};
+    Tone health_save_tone_{Tone::Accent};
+    void (*health_save_cb_)(void*){nullptr};
+    void* health_save_ctx_{nullptr};
+    HealthTab health_tab_{HealthTab::Codes};
+    int dtc_page_{0};
+    int build_group_{-1};
     std::array<lv_obj_t*, kMonitorCount> ready_since_{}, ready_cycle_{};
     lv_obj_t* source_value_{nullptr};
     lv_obj_t* storage_value_{nullptr};

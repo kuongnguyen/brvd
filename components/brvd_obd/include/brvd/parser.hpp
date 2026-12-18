@@ -2,7 +2,8 @@
 #include "brvd/obd.hpp"
 namespace brvd {
 enum class HeaderMode { Headerless, CanHeaders };
-constexpr std::size_t kMaxPayload = 20;   // Mode 09 VIN is 18 bytes; Mode 01 PIDs need at most 9.
+constexpr std::size_t kMaxPayload = 32;   // Mode 09 VIN is 18 bytes; Mode 03 carries up to kMaxDtc codes (2 bytes each).
+constexpr std::size_t kMaxDtc = 16;
 struct Frame {
     std::uint8_t mode{0}, pid{0};
     std::array<std::uint8_t, kMaxPayload> payload{};
@@ -21,6 +22,14 @@ std::size_t payload_length(std::uint8_t pid) noexcept;
 std::optional<Decoded> decode(const Frame& frame) noexcept;
 // Mode 09 PID 02: copies exactly 17 validated characters and a terminating NUL; false otherwise.
 bool decode_vin(const Frame& frame, std::array<char, 18>& out) noexcept;
+// Mode 03 (stored DTCs, read only). The ECU announces N codes, then 2*N bytes follow. Frame.pid carries N and
+// Frame.payload the code bytes. decode_dtcs() renders them as SAE strings such as "P0133" (padding 0000 is skipped).
+struct DtcReport {
+    std::uint8_t reported{0};    // N announced by the ECU (<= kMaxDtc)
+    std::uint8_t count{0};       // codes decoded
+    std::array<std::array<char, 6>, kMaxDtc> codes{};
+};
+bool decode_dtcs(const Frame& frame, DtcReport& out) noexcept;
 class Elm327Parser {
 public:
     Status begin(Request request, std::uint64_t transaction,

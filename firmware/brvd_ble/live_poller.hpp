@@ -44,6 +44,9 @@ public:
     static constexpr brvd::Millis kCorePeriodMs = 1000;   // target core cycle length incl. extra slots
     static constexpr unsigned kForceExtraAfterCycles = 3; // starvation guard when transactions are slow
     static constexpr unsigned kVinAttempts = 3;
+    // Stored DTCs (Mode 03, read only): once after the VIN, then every minute, or after 15 s when the Mode 01
+    // DTC count differs from the last list. One short request; never Mode 04.
+    static constexpr brvd::Millis kDtcPeriodMs = 60000, kDtcRecheckMs = 15000;
 
 private:
     enum class Kind : std::uint8_t { Probe, Core, Extra };
@@ -55,6 +58,7 @@ private:
     void build_extended() noexcept;
     bool pick_extra(brvd::Request& request) noexcept;
     void extra_result(brvd::Status result) noexcept;
+    bool dtc_due() const noexcept;
 
     const brvd::IClock& clock_;
     brvd::IObdTransport& transport_;
@@ -79,6 +83,8 @@ private:
     unsigned discovery_failures_{0};
     bool vin_done_{false};
     unsigned vin_attempts_{0};
+    bool dtc_requested_{false};
+    brvd::Millis dtc_last_{0};
     std::array<std::uint8_t, kMaxExtended> fast_{}, slow_{};
     std::size_t fast_count_{0}, slow_count_{0}, fast_index_{0}, slow_index_{0};
     bool fast_turn_{true};
