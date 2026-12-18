@@ -64,6 +64,8 @@ Status Application::tick() noexcept {
     if (parsed == Status::Ok) {
         if (request_.mode == 0x09) {
             parsed = telemetry_.apply_vin(parser_.frame(), now);
+        } else if (request_.mode == 0x03) {
+            parsed = telemetry_.apply_dtcs(parser_.frame(), now);
         } else {
             const auto decoded = decode(parser_.frame());
             parsed = decoded ? telemetry_.apply(*decoded, now) : Status::InvalidResponse;

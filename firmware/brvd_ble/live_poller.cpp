@@ -49,7 +49,17 @@ void LivePoller::build_extended() noexcept {
     }
 }
 
-// Priority: discovery ranges, then the VIN, then alternating Fast / Slow extended PIDs.
+// Priority: discovery ranges, then the VIN, then due stored DTCs, then alternating Fast / Slow extended PIDs.
+bool LivePoller::dtc_due() const noexcept {
+    if (!dtc_requested_) return true;
+    const brvd::Millis since = clock_.now() - dtc_last_;
+    if (since >= kDtcPeriodMs) return true;
+    if (since < kDtcRecheckMs) return false;
+    const auto snap = app_.snapshot();
+    const auto& count = snap.channels[static_cast<std::size_t>(brvd::Ch::DtcCount)];
+    return snap.dtc.validity == brvd::Validity::Valid && count.validity == brvd::Validity::Valid &&
+           count.value != static_cast<double>(snap.dtc.report.reported);
+}
 bool LivePoller::pick_extra(brvd::Request& request) noexcept {
     if (discovery_next_ < 5) {
         request = brvd::Request{static_cast<std::uint8_t>(0x20 * discovery_next_)};
@@ -57,6 +67,10 @@ bool LivePoller::pick_extra(brvd::Request& request) noexcept {
     }
     if (!vin_done_) {
         request = brvd::Request{0x02, 0x09};
+        return true;
+    }
+    if (dtc_due()) {
+        request = brvd::Request{0x00, 0x03};
         return true;
     }
     for (int attempt = 0; attempt < 2; ++attempt, fast_turn_ = !fast_turn_) {
@@ -78,6 +92,11 @@ bool LivePoller::pick_extra(brvd::Request& request) noexcept {
 void LivePoller::extra_result(brvd::Status result) noexcept {
     const bool ok = result == brvd::Status::Ok;
     ok ? ++extra_polls_ : ++extra_errors_;
+    if (last_mode_ == 0x03) {
+        dtc_requested_ = true;       // success or not, the next read waits for the period
+        dtc_last_ = clock_.now();
+        return;
+    }
     if (last_mode_ == 0x09) {
         if (ok || ++vin_attempts_ >= kVinAttempts) vin_done_ = true;
         return;
@@ -119,6 +138,7 @@ bool LivePoller::step(bool link_ready, const ElmInitInfo& info) noexcept {
         extra_in_cycle_ = skipped_cycles_ = 0;
         vin_done_ = false;
         vin_attempts_ = 0;
+        dtc_requested_ = false;
         tx_estimate_ = 250;
         begin_discovery(info.ecu_online ? info.supported_pids : 0);
         consecutive_errors_ = 0;

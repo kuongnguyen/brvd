@@ -32,8 +32,9 @@ Avoid glyphs `·`, `×`, `●` unless verified in the font subset.
 
 Source of truth: `brvd/catalog.hpp` (`components/brvd_obd/catalog.cpp`).
 
-- **Allowlist** (`parse_request`): any catalog Mode 01 PID (42 PIDs incl. discovery `00/20/40/60/80`) and exactly
-  Mode 09 PID `02` (`0902`). All else (Mode 03/04/07/0A, other Mode 09, AT, 22xx) rejected.
+- **Allowlist** (`parse_request`): any catalog Mode 01 PID (42 PIDs incl. discovery `00/20/40/60/80`), read-only
+  Mode 03 (`03`, stored DTCs, owner-approved 2026-12-17), and exactly Mode 09 PID `02` (`0902`). All else
+  (Mode 04/07/0A, other Mode 09, AT, 22xx) rejected; Mode 04 clear is never sent.
   `SimulatedObdTransport` still accepts only the 7-entry `kAllowedPids`, so scenarios S01–S10 are unchanged.
 - **Scan evidence** (Car Scanner log, idle/stationary only, observed): protocol 7 (CAN 29-bit 500k); ECM `18DAF110`
   supports 36 PIDs; `0105/010F/0110/015E/012F` **not** supported (coolant = `0167`, IAT = `0168`); no odometer;
@@ -55,9 +56,9 @@ Source of truth: `brvd/catalog.hpp` (`components/brvd_obd/catalog.cpp`).
 | --- | --- | --- |
 | Drive | speed, RPM, coolant, throttle, ECU voltage, load, MAP, MAF, IAT, trims, trip (time/distance/fuel ESTIMATED) | core + `0104 010B 0166 0168 0106 0107`, derived |
 | My Vehicle | photo, profile, VIN (once), live rows, odometer = NOT AVAILABLE | channels, `0902` |
-| Journeys | current trip only (one boot = one trip, monotonic time); history/7-day chart = empty state (no storage, time unverified) | derived |
-| Health | MIL, DTC count, readiness table (0101/0141), warm-ups, distance since clear, fuel system status, O2/trim; read-only | `0101 0141 0130 0131 01 03 …` |
-| Settings | theme (real), brightness, Bluetooth manager, Wi-Fi STA manager + SNTP time (`Unverified` until synced), storage state | NVS, `brvd_ble`, `brvd_wifi`, `brvd_log` |
+| Journeys | live trip + up to 500 saved trips (numbered, not dated: time unverified), 7-slot km chart, selected-trip details | derived (`TripRecord`), `/logs/journeys.csv` |
+| Health | 3 tabs: CODES (MIL, DTC count, read-only Mode 03 stored DTC list), READY (0101/0141 table + summary), ENGINE (warm-ups, distance since clear, distance MIL on, fuel system, STFT/LTFT) | `03`, `0101 0141 0121 0130 0131 0103 0106 0107` |
+| Settings | theme (real), brightness, screen sleep, Bluetooth manager (+ iPhone CTS time sync), Wi-Fi STA manager + SNTP time (`Unverified` until synced), storage state | NVS, `brvd_ble`, `brvd_wifi`, `brvd_log` |
 
 States per widget: normal, disconnected, stale, timeout, unsupported (`NOT SUPPORTED`), empty.
 
@@ -72,9 +73,8 @@ no fuel level, range or price. Implemented in `brvd/derived.hpp`.
 
 ## 6. Out of scope / remaining future work
 
-- Mode 03 DTC list, transport-level `ATRV`, real-world fuel calibration vs pump (`FUEL (EST.)`), persistent 7-day
-  Journeys history (requires RTC / time verification), and Windows desktop CMake build of `brvd_graphite_tests` remain
-  outside UX5 acceptance.
+- Transport-level `ATRV`, real-world fuel calibration vs pump (`FUEL (EST.)`), and dated (calendar) Journeys
+  history (requires RTC / time verification) remain outside UX5 acceptance.
 - Raw Vgate logs contain BLE/ECU identifiers and must never be committed; test vectors use a synthetic `SAMPLE` VIN.
 
 ## 7. UI (implemented in `ui/graphite/`, UX5.3)
@@ -164,7 +164,53 @@ no fuel level, range or price. Implemented in `brvd/derived.hpp`.
 - Display brightness control (UX5.11): Settings → DISPLAY AND SYSTEM includes a `Brightness` stepper (`-` / `10%–100%`
   / `+`, step `10%`, default `50%`; minimum `10%` prevents accidental blackout while driving). Changes apply immediately
   via `Board::backlight()` (LEDC 5 kHz PWM on GPIO23) and persist to NVS (`brvd_ux5`/`bright`) after a 2 s debounce.
-- Wi-Fi Station manager & SNTP time sync (UX5.12, `firmware/brvd_wifi/`, `main/wifi_graphite_view.{hpp,cpp}`): adds
+- Idle auto screen-off & touch wake (UX5.12): Settings → DISPLAY AND SYSTEM includes a `Screen sleep` stepper
+  (`OFF`, `1m`, `3m`, `5m`, `10m`, default `3m`, NVS-persisted in `brvd_ux5`/`sleep`). The idle timer runs only when
+  no touch occurs AND the vehicle is stationary (`speed == 0` or ECU offline / simulated mode); when elapsed, the
+  backlight turns off (`Board::backlight(0)`) while BLE, LivePoller, Trip and flash logging keep running. Any touch
+  wakes the display immediately (swallowing that wake tap until release so no underlying control is triggered blindly);
+  vehicle movement (`live_mode && ecu_online && speed > 0`) also wakes the screen automatically.
+- Journeys history (UX5.13, branch `feature/ux5-journeys`; reference `docs/ux/BRVD_Journeys_Demo.html`): Journeys page =
+  3 KPI cards (distance, drive time, avg fuel EST.) + left card with a 7-slot km bar chart (tap a bar = inspect that trip,
+  `<` `>` page through history, `LIVE` returns to the current trip; all targets >= 48 px, no scroll) + right card with 5
+  detail rows (avg/max speed, moving/idle, fuel EST., avg fuel EST., peak RPM/temp). Presentation is pure
+  (`present_journeys` in `ui/graphite/model.cpp`); `TripRecord`/`JourneyHistory` (500 trips) and the one-line text format
+  `J1,id,dist_m,engine_s,moving_s,fuel_ml,fuel_dist_m,vmax_dkmh,max_rpm,peak_coolant_c,flags` live in
+  `brvd/journeys.hpp`. Trips are numbered (`#N`), never dated. Rules: only LIVE trips are saved; a trip ends after 180 s
+  with the ECU offline or on the switch to SIMULATED; only trips >= 0.2 km or >= 60 s engine time are kept; a checkpoint
+  line is appended every 300 s (same id, replaced by the final line on load); `/logs/journeys.csv` is loaded at boot into
+  PSRAM, compacted when it has many checkpoint lines, and appends are queued (max 8) and retried every 5 s while a PC owns
+  the USB drive. Trip peaks (`max_speed/max_rpm/peak_coolant`) are added to `TripSummary`. VIN is never involved.
+  Empty / disconnected / stale states show `--`, never 0.
+  Evidence (2026-12-17, Windows MSYS2 g++ -std=c++17, host-only): `ux5_model_{trip_extremes,journey_record,journey_history,
+  journey_model}` and the existing `ux5_model_*` cases pass; ESP-IDF v6.1.1 esp32p4 `build-ux5` build completes. Windows
+  desktop build (`build-desktop-ux13`, LVGL 9.4.0 + SDL 2.32.10): emulator `UX5_{render,states,badges,navigation,alerts,
+  determinism,lifecycle}` pass (so the Windows `brvd_graphite_tests` target now builds), and `brvd_graphite_demo` (mouse =
+  touch; `--shots <prefix>` for headless captures) renders Journeys Dark/Light for selected/older/live/stale/disconnected/empty
+  with `bounds_ok`. Not observed: flash persistence, power-cut checkpoint, touch behaviour and readability on the device.
+- Health screen redesign & read-only Mode 03 DTC list (UX5.14, owner-approved 2026-12-17, branch `feature/ux5-journeys`):
+  Adds read-only `03` to `parse_request`/`request_text` (no parameters, never Mode 04), ISO-TP single/multi-frame `43`
+  parsing and `decode_dtcs()` (up to 16 SAE `P/C/B/U` codes, skipping `0000` padding), `Snapshot::dtc` with `kDtcStaleMs`
+  (120 s) ageing and disconnect wipe, and `LivePoller` scheduling (once after VIN, then every 60 s or after 15 s on count
+  mismatch with `0101`). Health page is reorganized into 3 top tabs (`CODES`, `READY`, `ENGINE`, 48 px targets, no scroll):
+  `CODES` shows MIL + code count + paginated stored DTC list (6/page, `<` `>`, category label) with explicit states
+  (`NO STORED CODES`, `NOT READ`, `NO DATA`, `STALE`, `DISCONNECTED`); `READY` shows the full 11-monitor table with
+  `X/Y DONE` summary; `ENGINE` shows 6 metric cards (`Warm-ups`, `Distance since clear`, `Distance MIL on`, `Fuel system`,
+  `STFT B1`, `LTFT B1`). A header `SAVE LOG` button (48 px target, visible on all 3 Health tabs) manually appends one
+  14-column CSV snapshot (`H1,...`, VIN never included) to `/logs/health.csv` on the internal 4 MB FATFS partition
+  (`brvd_log`), showing `SAVED` / `USB BUSY` / `NO STORAGE` feedback for 3 s.
+  Evidence (2026-12-17, Windows MSYS2 g++ -std=c++17): host `ctest` 51/51 PASS (incl. `ux5_allowlist`, `ux5_dtc`,
+  `ux5_model_health`, `G7_ble_gatt`); Windows desktop emulator `UX5_{render,states,badges,navigation,alerts,determinism,
+  lifecycle}` PASS and `brvd_graphite_shots --shots` renders all Health + Journeys states Dark/Light with `bounds_ok`.
+  Not observed: ESP-IDF rebuild after UX5.14, live Honda BR-V Mode 03 reply and on-device touch/readability.
+- Automotive icons on bottom nav & screen/card headlines (UX5.15, branch `feature/ux5-journeys`):
+  Adds 16 anti-aliased `LV_COLOR_FORMAT_A8` monochrome icons (5 × 20×20 bottom-nav icons + 11 × 16×16 headline/card
+  icons, 4,816 B ROM total) generated by stdlib-only `tools/ux5-gen-icons.py` into `ui/graphite/assets/brvd_icons.{h,c}`
+  (included via `ui/graphite/sources.cmake`). Bottom nav stacks each 20×20 icon over its `brvd_bold_14` label inside the
+  48 px button, recolouring dynamically with `st_icon_muted_` / `st_icon_accent_` across Dark/Light themes and active page.
+  Card and page headlines across all 5 screens (`Drive`, `My Vehicle`, `Journeys`, `Health`, `Settings`) show matching
+  16×16 icons.
+- Wi-Fi Station manager & SNTP time sync (UX5.16, `firmware/brvd_wifi/`, `main/wifi_graphite_view.{hpp,cpp}`): adds
   Wi-Fi STA connectivity over the ESP32-C6 co-processor (`esp_wifi_remote` / `esp_hosted` SDIO, `WIFI_PS_MIN_MODEM`
   preserved for 2.4 GHz BLE OBD coexistence; OBD-II remains strictly on Vgate BLE, never Wi-Fi ELM327). Reached via
   Settings → Wi-Fi → `OPEN`: `ON`/`OFF` radio switch, paged AP scan (hidden SSIDs filtered, multi-BSSID deduplicated by
@@ -173,12 +219,10 @@ no fuel level, range or price. Implemented in `brvd/derived.hpp`.
   never logged to serial or flash), calm auto-reconnect (`5 s` initial, `15 s` steady), and SNTP sync (`pool.ntp.org`,
   UTC+7 `YYYY-MM-DD HH:MM`) updating Settings → Time (`Unverified` → `Syncing NTP...` → verified timestamp).
   `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y` routes dynamic Wi-Fi/lwIP buffers to external PSRAM first. Observed
-  2026-12-17 (Linux): host CTest `46/46` (`ux5_wifi_manager` incl. production `wifi_manager.cpp` + NVS/privacy checks)
-  and LVGL 9.4.0 emulator CTest `8/8` (`UX5_render`, `states`, `badges`, `navigation`, `alerts`, `wifi`, `determinism`,
-  `lifecycle`) PASS. Unverified in this environment (ESP-IDF v6.1.1 toolchain not installed on host VM): `esp32p4`
-  firmware binary build (`idf.py -B build-ux5 build`) and physical ESP32-P4/C6 Wi-Fi + live BLE OBD coexistence
-  (subsequently hardware-verified by owner on 2026-12-18: `heap_I = 144,152 B`, `min_I = 141,560 B`, STA IP + `SNTP_SYNC PASS`).
-- BLE iPhone Current Time Service boot sync & Vgate handoff (UX5.13, `firmware/brvd_ble/`, `main/bluetooth_graphite_view.{hpp,cpp}`):
+  2026-12-17 (Linux): host CTest (`ux5_wifi_manager` incl. production `wifi_manager.cpp` + NVS/privacy checks)
+  and LVGL 9.4.0 emulator CTest (`UX5_wifi`) PASS; hardware-verified by owner on 2026-12-18 (`heap_I = 144,152 B`,
+  `min_I = 141,560 B`, STA IP + `SNTP_SYNC PASS`).
+- BLE iPhone Current Time Service boot sync & Vgate handoff (UX5.17, `firmware/brvd_ble/`, `main/bluetooth_graphite_view.{hpp,cpp}`):
   enables NimBLE Peripheral + Broadcaster + NVS bond persistence (`CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y`,
   `CONFIG_BT_NIMBLE_ROLE_BROADCASTER=y`, `CONFIG_BT_NIMBLE_NVS_PERSIST=y`) alongside Central Vgate OBD-II with zero
   concurrent BLE links during driving. Reached via Settings → Bluetooth manager → `OPEN` (`PAIR PHONE` / `SYNC PHONE` /
@@ -188,17 +232,16 @@ no fuel level, range or price. Implemented in `brvd/derived.hpp`.
   (`settimeofday`), updates Settings → Time (`YYYY-MM-DD HH:MM`), and immediately stops advertising + terminates the
   iPhone BLE link before opening the saved Vgate (`IOS-Vlink`) BLE connection. On subsequent boots with a bonded phone
   and unverified clock, BRVD waits up to `8 s` (`kPhoneBootWaitMs = 8000`) for iPhone auto-sync and switches immediately
-  to Vgate upon time sync or `8 s` timeout. Observed 2026-12-18 (Linux): `55/55` CTest checks (`46/46` host incl.
-  `G7-R16..R19` + `9/9` LVGL 9.4.0 incl. `UX5_bluetooth` & `UX5_lifecycle`) PASS. Unverified in this VM: `esp32p4`
-  ESP-IDF v6.1.1 cross-compile and physical iPhone + Vgate hardware handoff.
-- Shared icon-first top status bar (UX5.14, `ui/graphite/status_bar.{hpp,cpp}`, `ui/graphite/assets/status_icons.c`):
+  to Vgate upon time sync or `8 s` timeout. Observed 2026-12-18 (Linux): `G7-R16..R19` + `UX5_bluetooth` PASS;
+  `esp32p4` cross-compile and physical iPhone + Vgate hardware handoff unverified in VM.
+- Shared icon-first top status bar (UX5.18, `ui/graphite/status_bar.{hpp,cpp}`, `ui/graphite/assets/status_icons.c`):
   unifies the 48 px header across all 5 main pages, `GraphiteBluetoothView`, and `GraphiteWifiView`. Left retains
   `BRVD` • `HONDA BR-V` + `SIMULATED` / `LIVE OBD` source marker; right dynamically packs 5 anti-aliased `18×18`
   `LV_COLOR_FORMAT_A8` vector icons (`brvd_icon_{ble,ble_off,wifi,wifi_off,clock}`, `1.6 KB` flash, `0 B` RAM) for
   **BLE**, **Wi-Fi**, and **Time**: active/off BLE & Wi-Fi collapse to icon-only, transitional states add short tags
   (`PHONE` / `...`), synced time renders clock icon + `HH:MM`, and any item whose state/info is not yet available
-  renders its muted icon + `Unavailable`. Observed 2026-12-18 (Linux): `55/55` CTest checks (`UX5_badges` Dark/Light
-  icon + `Unavailable`/`HH:MM` assertions + bounds/non-overlap across all views) PASS; `esp32p4` build unverified in VM.
+  renders its muted icon + `Unavailable`. Observed 2026-12-18 (Linux): `UX5_badges` Dark/Light icon + `Unavailable`/`HH:MM`
+  assertions + bounds/non-overlap across all views PASS; `esp32p4` build unverified in VM.
 - Observed 2026-12-16 (Linux, ESP-IDF v6.1.1, esp32p4): both profiles configure and **build** — Graphite
   `brvd.bin` 0x14B040 B (35 % of the 2 MB slot free), Drive Focus 0x14F0D0 B; emulator `render` still passes after the one
   format-cast fix in `view.cpp`. Not observed: boot, display, touch, BLE, timing, free internal heap, LVGL pool use

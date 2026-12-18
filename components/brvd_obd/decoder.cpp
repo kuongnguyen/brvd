@@ -70,6 +70,24 @@ std::optional<Decoded> decode(const Frame& frame) noexcept {
     decoded.value = decoded.values[(decoded.value_mask & 1u) ? 0 : 1];
     return decoded;
 }
+bool decode_dtcs(const Frame& frame, DtcReport& out) noexcept {
+    if (frame.mode != 0x43 || frame.pid > kMaxDtc || frame.size != 2u * frame.pid) return false;
+    out = DtcReport{};
+    out.reported = frame.pid;
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    for (std::size_t i = 0; i < frame.size; i += 2) {
+        const unsigned a = frame.payload[i], b = frame.payload[i + 1];
+        if (a == 0 && b == 0) continue;                       // padding, not a code
+        auto& code = out.codes[out.count++];
+        code[0] = "PCBU"[a >> 6];
+        code[1] = static_cast<char>('0' + ((a >> 4) & 3u));
+        code[2] = kHex[a & 0xFu];
+        code[3] = kHex[b >> 4];
+        code[4] = kHex[b & 0xFu];
+        code[5] = '\0';
+    }
+    return true;
+}
 bool decode_vin(const Frame& frame, std::array<char, 18>& out) noexcept {
     if (frame.mode != 0x49 || frame.pid != 0x02 || frame.size != 18 || frame.payload[0] != 0x01) return false;
     std::array<char, 17> text{};

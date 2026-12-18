@@ -85,6 +85,17 @@ Status split_can_line(std::string_view line, CanLine& out) noexcept {
 // Validates a complete application message (mode, pid, payload) against the request.
 Status build_frame(const Request& request, std::uint32_t ecu, const std::uint8_t* message,
                    std::size_t length, Frame& out) noexcept {
+    if (request.mode == 0x03) {
+        // 43 N d1 d2 ...: N codes of two bytes each (CAN). Zero codes is the two-byte message 43 00.
+        if (length < 2) return Status::InvalidResponse;
+        if (message[0] != 0x43) return Status::Unsupported;
+        const std::size_t codes = message[1];
+        if (codes > kMaxDtc || length != 2 + 2 * codes) return Status::InvalidResponse;
+        out = Frame{};
+        out.mode = 0x43; out.pid = message[1]; out.size = 2 * codes; out.ecu = ecu;
+        for (std::size_t i = 0; i < out.size; ++i) out.payload[i] = message[i + 2];
+        return Status::Ok;
+    }
     if (length < 3) return Status::InvalidResponse;
     if (message[0] != static_cast<std::uint8_t>(0x40u + request.mode)) return Status::Unsupported;
     std::size_t low = 0, high = 0;

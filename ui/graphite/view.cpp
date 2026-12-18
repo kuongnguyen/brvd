@@ -1,4 +1,5 @@
 #include "view.hpp"
+#include "assets/brvd_icons.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -33,7 +34,7 @@ lv_obj_t* View::text(lv_obj_t* parent, int page, const char* value, const lv_fon
     lv_obj_set_style_text_font(label, font, 0);
     lv_obj_set_style_text_align(label, align, 0);
     lv_obj_add_style(label, style, 0);
-    labels_.push_back({label, x, y + (page >= 0 ? kHeader : 0), w, h, page});
+    labels_.push_back({label, x, y + (page >= 0 ? kHeader : 0), w, h, page, build_group_});
     return label;
 }
 lv_obj_t* View::box(lv_obj_t* parent, int x, int y, int w, int h, lv_style_t* style) {
@@ -45,14 +46,33 @@ lv_obj_t* View::box(lv_obj_t* parent, int x, int y, int w, int h, lv_style_t* st
     lv_obj_remove_flag(object, LV_OBJ_FLAG_SCROLLABLE);
     return object;
 }
+lv_obj_t* View::icon(lv_obj_t* parent, const lv_image_dsc_t* src, int x, int y, lv_style_t* style) {
+    auto* img = lv_image_create(parent);
+    lv_image_set_src(img, src);
+    lv_obj_set_pos(img, x, y);
+    lv_obj_add_style(img, style, 0);
+    lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
+    return img;
+}
 lv_obj_t* View::card(lv_obj_t* parent, int x, int y, int w, int h) { return box(parent, x, y, w, h, &st_card_); }
 View::Metric View::metric(lv_obj_t* parent, int page, int x, int y, int w, int h, const char* name, const char* unit,
-                          bool with_bar) {
+                          bool with_bar, const lv_image_dsc_t* ic) {
     card(parent, x, y, w, h);
     const bool tall = h >= 100;
-    const int pad = w <= 170 ? 10 : 12;
-    const int unit_w = w <= 170 ? 32 : 44;
-    text(parent, page, name, &brvd_bold_14, &st_muted_, x + pad, y + 8, w - 2 * pad - unit_w, 18);
+    const int pad = w <= 170 ? 8 : 12;
+    const int ulen = unit ? static_cast<int>(std::strlen(unit)) : 0;
+    const int unit_w = ulen == 0 ? 0 :
+                       w <= 170 ? (ulen <= 1 ? 16 : ulen <= 2 ? 26 : 28) :
+                                  (ulen <= 1 ? 20 : ulen <= 2 ? 28 : ulen <= 5 ? 44 : 70);
+    int tx = x + pad;
+    int tw = w - 2 * pad - unit_w;
+    if (ic) {
+        icon(parent, ic, x + pad, y + 8, &st_icon_muted_);
+        const int shift = w <= 170 ? 18 : 20;
+        tx += shift;
+        tw -= shift;
+    }
+    text(parent, page, name, &brvd_bold_14, &st_muted_, tx, y + 8, tw, 18);
     if (unit && *unit) text(parent, page, unit, &brvd_bold_14, &st_muted_, x + w - pad - unit_w, y + 8, unit_w, 18, LV_TEXT_ALIGN_RIGHT);
     Metric m;
     m.value = text(parent, page, "--", &brvd_bold_28, &st_txt_, x + pad, y + (tall ? 30 : 26), w - 2 * pad, 34);
@@ -72,8 +92,11 @@ View::Metric View::metric(lv_obj_t* parent, int page, int x, int y, int w, int h
 View::View(lv_obj_t* screen) : screen_(screen) {
     labels_.reserve(160);
     for (auto* style : {&st_bg_, &st_card_, &st_hero_card_, &st_line_, &st_txt_, &st_muted_, &st_accent_, &st_warn_,
-                        &st_track_, &st_fill_, &st_nav_idle_, &st_nav_on_, &st_backing_, &st_dot_, &st_button_})
+                        &st_track_, &st_fill_, &st_nav_idle_, &st_nav_on_, &st_backing_, &st_dot_, &st_button_,
+                        &st_icon_muted_, &st_icon_accent_})
         lv_style_init(style);
+    lv_style_set_image_recolor_opa(&st_icon_muted_, LV_OPA_COVER);
+    lv_style_set_image_recolor_opa(&st_icon_accent_, LV_OPA_COVER);
     lv_style_set_bg_opa(&st_bg_, LV_OPA_COVER);
     lv_style_set_bg_opa(&st_card_, LV_OPA_COVER); lv_style_set_border_width(&st_card_, 1); lv_style_set_radius(&st_card_, kCardRadius);
     lv_style_set_bg_opa(&st_hero_card_, LV_OPA_COVER); lv_style_set_border_width(&st_hero_card_, 1); lv_style_set_radius(&st_hero_card_, kCardRadius);
@@ -112,12 +135,14 @@ View::View(lv_obj_t* screen) : screen_(screen) {
     lv_obj_add_event_cb(root_, swipe_event, LV_EVENT_RELEASED, this);
     apply_palette();
     set_page(Page::Drive);
+    set_health_tab(HealthTab::Codes);
     update(Model{});
 }
 View::~View() {
     if (root_) lv_obj_delete(root_);
     for (auto* style : {&st_bg_, &st_card_, &st_hero_card_, &st_line_, &st_txt_, &st_muted_, &st_accent_, &st_warn_,
-                        &st_track_, &st_fill_, &st_nav_idle_, &st_nav_on_, &st_backing_, &st_dot_, &st_button_})
+                        &st_track_, &st_fill_, &st_nav_idle_, &st_nav_on_, &st_backing_, &st_dot_, &st_button_,
+                        &st_icon_muted_, &st_icon_accent_})
         lv_style_reset(style);
 }
 
@@ -125,6 +150,8 @@ void View::build_header() {
     header_.build(root_, theme_);
 }
 void View::build_nav() {
+    static const lv_image_dsc_t* const kNavIcons[] = {
+        &brvd_nav_drive, &brvd_nav_vehicle, &brvd_nav_journeys, &brvd_nav_health, &brvd_nav_settings};
     box(root_, 0, kHeader + kContent, 800, 1, &st_line_);
     for (std::size_t i = 0; i < nav_.size(); ++i) {
         const int x = 16 + static_cast<int>(i) * 155, y = kHeader + kContent + 6;
@@ -138,30 +165,32 @@ void View::build_nav() {
         nav_context_[i] = {this, static_cast<int>(i)};
         lv_obj_add_event_cb(button, nav_event, LV_EVENT_CLICKED, &nav_context_[i]);
         nav_[i] = button;
+        nav_icons_[i] = icon(button, kNavIcons[i], (147 - 20) / 2, 4, &st_icon_muted_);
         // Label is a child so it inherits the button's state colour; absolute box is recorded for bounds.
         auto* label = lv_label_create(button);
         lv_label_set_text(label, kPageNames[i]);
         lv_label_set_long_mode(label, LV_LABEL_LONG_CLIP);
-        lv_obj_set_pos(label, 0, 14); lv_obj_set_size(label, 147, 20);
-        lv_obj_set_style_text_font(label, &brvd_bold_16, 0);
+        lv_obj_set_pos(label, 0, 27); lv_obj_set_size(label, 147, 18);
+        lv_obj_set_style_text_font(label, &brvd_bold_14, 0);
         lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-        labels_.push_back({label, x, y + 14, 147, 20, -1});
+        labels_.push_back({label, x, y + 27, 147, 18, -1});
     }
 }
 
 void View::build_drive(lv_obj_t* p) {
     constexpr int pg = 0;
     const int left = 16, mid = 188, right = 624, top = 12, side_w = 160, side_h = 109, hero_w = 424, hero_h = 347;
-    coolant_ = metric(p, pg, left, top, side_w, side_h, "COOLANT", "\xC2\xB0" "C", true);
-    voltage_ = metric(p, pg, left, top + 119, side_w, side_h, "ECU VOLTAGE", "V", true);
-    load_ = metric(p, pg, left, top + 238, side_w, side_h, "ENGINE LOAD", "%", true);
-    trip_ = metric(p, pg, right, top, side_w, side_h, "TRIP", "km");
-    drive_time_ = metric(p, pg, right, top + 119, side_w, side_h, "DRIVE TIME", "");
-    fuel_rate_ = metric(p, pg, right, top + 238, side_w, side_h, "FUEL (EST.)", "L/h");
+    coolant_ = metric(p, pg, left, top, side_w, side_h, "COOLANT", "\xC2\xB0" "C", true, &brvd_ic_coolant);
+    voltage_ = metric(p, pg, left, top + 119, side_w, side_h, "ECU VOLTAGE", "V", true, &brvd_ic_voltage);
+    load_ = metric(p, pg, left, top + 238, side_w, side_h, "ENGINE LOAD", "%", true, &brvd_ic_speed);
+    trip_ = metric(p, pg, right, top, side_w, side_h, "TRIP", "km", false, &brvd_ic_route);
+    drive_time_ = metric(p, pg, right, top + 119, side_w, side_h, "DRIVE TIME", "", false, &brvd_ic_clock);
+    fuel_rate_ = metric(p, pg, right, top + 238, side_w, side_h, "FUEL (EST.)", "L/h", false, &brvd_ic_fuel);
 
     // Hero speedometer card: 270 degree dial (135..405 deg, 0..200 km/h) + RPM bar below.
     box(p, mid, top, hero_w, hero_h, &st_hero_card_);
-    text(p, pg, "VEHICLE SPEED", &brvd_bold_14, &st_muted_, mid + 14, top + 10, 130, 18);
+    icon(p, &brvd_ic_speed, mid + 14, top + 10, &st_icon_muted_);
+    text(p, pg, "VEHICLE SPEED", &brvd_bold_14, &st_muted_, mid + 34, top + 10, 130, 18);
     speed_tag_ = text(p, pg, "", &brvd_bold_14, &st_warn_, mid + hero_w - 14 - 130, top + 10, 130, 18, LV_TEXT_ALIGN_RIGHT);
 
     const int cx = mid + hero_w / 2, cy = top + 152;
@@ -216,9 +245,11 @@ void View::build_drive(lv_obj_t* p) {
 
 void View::build_vehicle(lv_obj_t* p) {
     constexpr int pg = 1;
-    text(p, pg, "My Vehicle", &brvd_bold_22, &st_txt_, 16, 6, 300, 26);
+    icon(p, &brvd_ic_car, 16, 10, &st_icon_accent_);
+    text(p, pg, "My Vehicle", &brvd_bold_22, &st_txt_, 38, 6, 280, 26);
     card(p, 16, 40, 384, 320);
-    text(p, pg, "VEHICLE PROFILE", &brvd_bold_14, &st_muted_, 30, 50, 200, 16);
+    icon(p, &brvd_ic_car, 30, 50, &st_icon_muted_);
+    text(p, pg, "VEHICLE PROFILE", &brvd_bold_14, &st_muted_, 50, 50, 200, 16);
     text(p, pg, "Honda BR-V", &brvd_bold_22, &st_txt_, 30, 68, 340, 26);
     backing_ = box(p, 28, 102, 360, 183, &st_backing_);
     auto* image = lv_image_create(p);
@@ -240,64 +271,283 @@ void View::build_vehicle(lv_obj_t* p) {
 
 void View::build_journeys(lv_obj_t* p) {
     constexpr int pg = 2;
-    text(p, pg, "Journeys", &brvd_bold_22, &st_txt_, 16, 6, 300, 26);
-    distance_ = metric(p, pg, 16, 40, 248, 84, "DISTANCE", "km");
-    journey_time_ = metric(p, pg, 276, 40, 248, 84, "DRIVE TIME", "");
-    avg_speed_ = metric(p, pg, 536, 40, 248, 84, "AVG SPEED", "km/h");
+    icon(p, &brvd_ic_route, 16, 10, &st_icon_accent_);
+    text(p, pg, "Journeys", &brvd_bold_22, &st_txt_, 38, 6, 280, 26);
+    journey_summary_ = text(p, pg, "NO SAVED TRIPS", &brvd_bold_14, &st_muted_, 440, 12, 344, 18, LV_TEXT_ALIGN_RIGHT);
+    distance_ = metric(p, pg, 16, 40, 248, 84, "DISTANCE", "km", false, &brvd_ic_route);
+    journey_time_ = metric(p, pg, 276, 40, 248, 84, "DRIVE TIME", "", false, &brvd_ic_clock);
+    avg_fuel_ = metric(p, pg, 536, 40, 248, 84, "AVG FUEL (EST.)", "L/100km", false, &brvd_ic_fuel);
+
+    // Left card: 7-slot bar chart (tap a bar to inspect that trip) + pager. Slots are 48 px wide touch targets.
     card(p, 16, 136, 372, 224);
-    text(p, pg, "LAST 7 DAYS", &brvd_bold_14, &st_muted_, 30, 148, 200, 16);
-    for (int i = 0; i < 7; ++i) box(p, 36 + i * 48, 240, 32, 4, &st_track_);
-    text(p, pg, "NO HISTORY", &brvd_bold_16, &st_warn_, 30, 262, 344, 20, LV_TEXT_ALIGN_CENTER);
-    text(p, pg, "Storage not connected, time unverified", &brvd_bold_14, &st_muted_, 30, 288, 344, 16, LV_TEXT_ALIGN_CENTER);
-    card(p, 400, 136, 384, 224);
-    text(p, pg, "THIS TRIP (SINCE POWER-ON)", &brvd_bold_14, &st_muted_, 414, 148, 340, 16);
-    const char* names[] = {"Fuel used (EST.)", "Avg consumption (EST.)", "Moving time"};
-    const char* units[] = {"L", "L/100km", ""};
-    lv_obj_t** targets[] = {&fuel_used_, &avg_consumption_, &moving_time_};
-    for (int i = 0; i < 3; ++i) {
-        const int y = 176 + i * 56;
-        if (i > 0) box(p, 414, y - 4, 356, 1, &st_line_);
-        text(p, pg, names[i], &brvd_bold_16, &st_txt_, 414, y + 12, 204, 20);
-        *targets[i] = text(p, pg, "--", &brvd_bold_22, &st_txt_, 620, y + 8, 84, 28, LV_TEXT_ALIGN_RIGHT);
-        text(p, pg, units[i], &brvd_bold_14, &st_muted_, 708, y + 14, 68, 18);
+    icon(p, &brvd_ic_route, 30, 146, &st_icon_muted_);
+    text(p, pg, "RECENT TRIPS - KM", &brvd_bold_14, &st_muted_, 50, 146, 220, 16);
+    journey_empty_ = text(p, pg, "", &brvd_bold_16, &st_warn_, 30, 196, 280, 20);
+    journey_hint_ = text(p, pg, "", &brvd_bold_14, &st_muted_, 30, 220, 280, 16);
+    for (std::size_t i = 0; i < kJourneySlots; ++i) {
+        const int x = 22 + static_cast<int>(i) * 50;
+        auto* slot = lv_obj_create(p);
+        lv_obj_remove_style_all(slot);
+        lv_obj_set_pos(slot, x, 172); lv_obj_set_size(slot, 48, 122);
+        lv_obj_add_flag(slot, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(slot, LV_OBJ_FLAG_SCROLLABLE);
+        journey_context_[i] = {this, static_cast<int>(i)};
+        lv_obj_add_event_cb(slot, journey_event, LV_EVENT_CLICKED, &journey_context_[i]);
+        journey_buttons_[i] = slot;
+        journey_bar_[i] = box(p, x + 12, 253, 24, 3, &st_fill_);
+        journey_value_[i] = text(p, pg, "", &brvd_bold_14, &st_txt_, x, 258, 48, 16, LV_TEXT_ALIGN_CENTER);
+        journey_label_[i] = text(p, pg, "", &brvd_bold_14, &st_muted_, x, 276, 48, 16, LV_TEXT_ALIGN_CENTER);
     }
+    box(p, 22, 256, 350, 1, &st_line_);
+    journey_buttons_[kJourneyOlder] = button(p, 28, 298, 56, 48, "<", &brvd_bold_22, pg);
+    journey_range_ = text(p, pg, "", &brvd_bold_14, &st_muted_, 86, 314, 132, 16, LV_TEXT_ALIGN_CENTER);
+    journey_buttons_[kJourneyNewer] = button(p, 220, 298, 56, 48, ">", &brvd_bold_22, pg);
+    journey_buttons_[kJourneyLive] = button(p, 294, 298, 82, 48, "LIVE", &brvd_bold_16, pg);
+    for (int a = kJourneyOlder; a <= kJourneyLive; ++a) {
+        journey_context_[static_cast<std::size_t>(a)] = {this, a};
+        lv_obj_add_event_cb(journey_buttons_[static_cast<std::size_t>(a)], journey_event, LV_EVENT_CLICKED,
+                            &journey_context_[static_cast<std::size_t>(a)]);
+    }
+
+    // Right card: details of the selected trip (live by default).
+    card(p, 400, 136, 384, 224);
+    journey_title_ = text(p, pg, "", &brvd_bold_14, &st_muted_, 414, 146, 220, 16);
+    journey_status_ = text(p, pg, "", &brvd_bold_14, &st_accent_, 640, 146, 130, 16, LV_TEXT_ALIGN_RIGHT);
+    for (std::size_t i = 0; i < kJourneyRows; ++i) {
+        const int y = 172 + static_cast<int>(i) * 36;
+        if (i > 0) box(p, 414, y - 3, 356, 1, &st_line_);
+        text(p, pg, kJourneyRowNames[i], &brvd_bold_14, &st_txt_, 414, y + 8, 138, 18);
+        journey_rows_[i] = text(p, pg, "--", &brvd_bold_16, &st_txt_, 554, y + 7, 152, 20, LV_TEXT_ALIGN_RIGHT);
+        text(p, pg, kJourneyRowUnits[i], &brvd_bold_14, &st_muted_, 710, y + 9, 70, 18);
+    }
+}
+
+void View::set_history(const JourneyHistory* history) {
+    history_ = history;
+    refresh_journeys();
+}
+void View::refresh_journeys() {
+    if (!have_model_) return;
+    journeys_ = present_journeys(history_, model_, journey_sel_, journey_off_);
+    if (journeys_.live_selected) journey_sel_ = 0;
+    const auto& j = journeys_;
+    const auto& c = palette(theme_);
+    apply_metric(distance_, j.distance); apply_metric(journey_time_, j.drive_time); apply_metric(avg_fuel_, j.avg_fuel);
+    set_text(journey_summary_, j.summary.data());
+    set_text(journey_title_, j.title.data());
+    set_text(journey_status_, j.status.data());
+    tone(journey_status_, j.status_tone, true);
+    set_text(journey_range_, j.range.data());
+    for (std::size_t i = 0; i < kJourneyRows; ++i) apply_row(journey_rows_[i], j.rows[i]);
+    set_text(journey_empty_, j.history_empty ? "NO SAVED TRIPS YET" : "");
+    set_text(journey_hint_, j.history_empty ? "Saved after a 0.2 km LIVE drive" : "");
+    for (std::size_t i = 0; i < kJourneySlots; ++i) {
+        const auto& bar = j.bars[i];
+        auto* slot = journey_buttons_[i];
+        if (bar.present) { lv_obj_remove_flag(slot, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(journey_bar_[i], LV_OBJ_FLAG_HIDDEN); }
+        else { lv_obj_add_flag(slot, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(journey_bar_[i], LV_OBJ_FLAG_HIDDEN); }
+        const int height = bar.present ? std::max(3, bar.ratio * 76 / 10000) : 3;
+        lv_obj_set_pos(journey_bar_[i], 22 + static_cast<int>(i) * 50 + 12, 256 - height);
+        lv_obj_set_height(journey_bar_[i], height);
+        lv_obj_set_style_bg_color(journey_bar_[i], color(bar.selected ? c.accent : c.muted), 0);
+        set_text(journey_value_[i], bar.present ? bar.value.data() : "");
+        set_text(journey_label_[i], bar.present ? bar.label.data() : "");
+        tone(journey_value_[i], bar.selected ? Tone::Accent : Tone::Normal, true);
+        tone(journey_label_[i], bar.selected ? Tone::Accent : Tone::Muted, true);
+    }
+    const bool states[] = {j.can_older, j.can_newer, !j.live_selected || journey_off_ > 0};
+    for (int k = 0; k < 3; ++k) {
+        auto* button = journey_buttons_[static_cast<std::size_t>(kJourneyOlder + k)];
+        if (states[k]) lv_obj_remove_state(button, LV_STATE_DISABLED); else lv_obj_add_state(button, LV_STATE_DISABLED);
+        lv_obj_set_style_text_color(lv_obj_get_child(button, 0), color(states[k] ? c.accent : c.muted), 0);
+    }
+}
+void View::journey_action(int action) {
+    if (action >= 0 && action < static_cast<int>(kJourneySlots)) {
+        const auto& bar = journeys_.bars[static_cast<std::size_t>(action)];
+        if (!bar.present) return;
+        journey_sel_ = bar.id;
+    } else if (action == kJourneyOlder) ++journey_off_;
+    else if (action == kJourneyNewer) --journey_off_;
+    else if (action == kJourneyLive) { journey_sel_ = 0; journey_off_ = 0; }
+    else return;
+    refresh_journeys();
+}
+void View::journey_event(lv_event_t* event) {
+    auto* context = static_cast<NavContext*>(lv_event_get_user_data(event));
+    context->view->journey_action(context->index);
 }
 
 void View::build_health(lv_obj_t* p) {
     constexpr int pg = 3;
-    text(p, pg, "Vehicle Health", &brvd_bold_22, &st_txt_, 16, 6, 300, 26);
-    card(p, 16, 40, 250, 96);
-    text(p, pg, "MIL / DTC (READ ONLY)", &brvd_bold_14, &st_muted_, 30, 48, 220, 16);
-    mil_ = text(p, pg, "--", &brvd_bold_28, &st_txt_, 30, 66, 110, 34);
-    dtc_ = text(p, pg, "--", &brvd_bold_22, &st_txt_, 140, 70, 50, 28, LV_TEXT_ALIGN_RIGHT);
-    text(p, pg, "DTC", &brvd_bold_14, &st_muted_, 196, 76, 50, 16);
-    text(p, pg, "CODE LIST NOT IMPLEMENTED", &brvd_bold_14, &st_muted_, 30, 110, 226, 16);
-    card(p, 16, 146, 250, 214);
-    const char* names[] = {"Warm-ups since clear", "Distance since clear", "Fuel system", "Short-term trim B1", "Long-term trim B1"};
-    lv_obj_t** targets[] = {&warmups_, &dist_clear_, &fuel_system_, &stft_, &ltft_};
-    for (int i = 0; i < 5; ++i) {
-        const int y = 154 + i * 41;
-        text(p, pg, names[i], &brvd_bold_14, &st_muted_, 30, y, 224, 16);
-        *targets[i] = text(p, pg, "--", &brvd_bold_16, &st_txt_, 30, y + 17, 224, 20);
+    build_group_ = -1;
+    icon(p, &brvd_ic_heart, 16, 14, &st_icon_accent_);
+    text(p, pg, "Vehicle Health", &brvd_bold_22, &st_txt_, 38, 10, 174, 26);
+    health_save_status_ = text(p, pg, "", &brvd_bold_14, &st_accent_, 214, 16, 106, 18, LV_TEXT_ALIGN_RIGHT);
+    health_save_button_ = button(p, 328, 0, 116, 48, "SAVE LOG", &brvd_bold_16, pg);
+    lv_obj_add_event_cb(health_save_button_, health_save_event, LV_EVENT_CLICKED, this);
+    static const char* const kTabs[] = {"CODES", "READY", "ENGINE"};
+    for (std::size_t i = 0; i < 3; ++i) {
+        health_buttons_[i] = button(p, 456 + static_cast<int>(i) * 112, 0, 104, 48, kTabs[i], &brvd_bold_16, pg);
+        lv_obj_add_style(health_buttons_[i], &st_fill_, LV_STATE_CHECKED);
+        health_context_[i] = {this, static_cast<int>(i)};
+        lv_obj_add_event_cb(health_buttons_[i], health_event, LV_EVENT_CLICKED, &health_context_[i]);
     }
-    card(p, 278, 40, 506, 320);
-    text(p, pg, "READINESS (MODE 01, READ ONLY)", &brvd_bold_14, &st_muted_, 292, 50, 290, 16);
-    text(p, pg, "SINCE CLEAR", &brvd_bold_14, &st_muted_, 586, 50, 96, 16);
-    text(p, pg, "THIS CYCLE", &brvd_bold_14, &st_muted_, 690, 50, 88, 16);
+    for (std::size_t g = 0; g < health_group_.size(); ++g) {
+        auto* group = lv_obj_create(p);
+        lv_obj_remove_style_all(group);
+        lv_obj_set_pos(group, 0, 0); lv_obj_set_size(group, 800, kContent);
+        lv_obj_remove_flag(group, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(group, LV_OBJ_FLAG_SCROLLABLE);
+        health_group_[g] = group;
+        build_group_ = static_cast<int>(g);
+        if (g == 0) build_health_codes(group); else if (g == 1) build_health_ready(group); else build_health_engine(group);
+    }
+    build_group_ = -1;
+}
+
+void View::build_health_codes(lv_obj_t* g) {
+    constexpr int pg = 3;
+    card(g, 16, 56, 768, 304);
+    icon(g, &brvd_ic_heart, 30, 66, &st_icon_muted_);
+    text(g, pg, "MIL / CODES (READ ONLY)", &brvd_bold_14, &st_muted_, 50, 66, 220, 16);
+    icon(g, &brvd_ic_alert, 294, 66, &st_icon_muted_);
+    text(g, pg, "STORED TROUBLE CODES (MODE 03)", &brvd_bold_14, &st_muted_, 314, 66, 340, 16);
+    text(g, pg, "MIL", &brvd_bold_14, &st_muted_, 30, 96, 60, 16);
+    mil_ = text(g, pg, "--", &brvd_bold_28, &st_txt_, 30, 114, 110, 34);
+    text(g, pg, "CODES", &brvd_bold_14, &st_muted_, 150, 96, 80, 16);
+    dtc_ = text(g, pg, "--", &brvd_bold_28, &st_txt_, 150, 114, 100, 34);
+    dtc_status_ = text(g, pg, "", &brvd_bold_16, &st_txt_, 30, 164, 240, 20);
+    text(g, pg, "READ ONLY, NEVER CLEARED", &brvd_bold_14, &st_muted_, 30, 322, 240, 16);
+    box(g, 278, 70, 1, 280, &st_line_);
+    for (std::size_t i = 0; i < kDtcPerPage; ++i) {
+        const int col = static_cast<int>(i % 2), row = static_cast<int>(i / 2);
+        const int x = 294 + col * 242, y = 92 + row * 56;
+        if (col == 0 && row > 0) dtc_dividers_[static_cast<std::size_t>(row - 1)] = box(g, 294, y - 4, 474, 1, &st_line_);
+        dtc_code_[i] = text(g, pg, "", &brvd_bold_22, &st_txt_, x, y + 10, 104, 28);
+        dtc_category_[i] = text(g, pg, "", &brvd_bold_14, &st_muted_, x + 108, y + 16, 124, 18);
+    }
+    dtc_message_ = text(g, pg, "", &brvd_bold_22, &st_txt_, 294, 148, 474, 28, LV_TEXT_ALIGN_CENTER);
+    dtc_reason_ = text(g, pg, "", &brvd_bold_14, &st_muted_, 294, 184, 474, 16, LV_TEXT_ALIGN_CENTER);
+    health_buttons_[3] = button(g, 294, 298, 56, 48, "<", &brvd_bold_22, pg);
+    dtc_range_ = text(g, pg, "", &brvd_bold_14, &st_muted_, 358, 314, 150, 16, LV_TEXT_ALIGN_CENTER);
+    health_buttons_[4] = button(g, 516, 298, 56, 48, ">", &brvd_bold_22, pg);
+    for (int a = 3; a <= 4; ++a) {
+        health_context_[static_cast<std::size_t>(a)] = {this, a};
+        lv_obj_add_event_cb(health_buttons_[static_cast<std::size_t>(a)], health_event, LV_EVENT_CLICKED,
+                            &health_context_[static_cast<std::size_t>(a)]);
+    }
+}
+
+void View::build_health_ready(lv_obj_t* g) {
+    constexpr int pg = 3;
+    card(g, 16, 56, 768, 304);
+    icon(g, &brvd_ic_heart, 30, 66, &st_icon_muted_);
+    text(g, pg, "READINESS (MODE 01, READ ONLY)", &brvd_bold_14, &st_muted_, 50, 66, 260, 16);
+    ready_summary_ = text(g, pg, "--", &brvd_bold_14, &st_accent_, 318, 66, 160, 16);
+    text(g, pg, "SINCE CLEAR", &brvd_bold_14, &st_muted_, 500, 66, 120, 16, LV_TEXT_ALIGN_RIGHT);
+    text(g, pg, "THIS CYCLE", &brvd_bold_14, &st_muted_, 640, 66, 130, 16, LV_TEXT_ALIGN_RIGHT);
     for (std::size_t i = 0; i < kMonitorCount; ++i) {
-        const int y = 76 + static_cast<int>(i) * 25;
-        box(p, 292, y - 3, 478, 1, &st_line_);
-        text(p, pg, monitor_name(static_cast<Monitor>(i)), &brvd_bold_14, &st_txt_, 292, y + 2, 280, 18);
-        ready_since_[i] = text(p, pg, "--", &brvd_bold_14, &st_muted_, 586, y + 2, 96, 18);
-        ready_cycle_[i] = text(p, pg, "--", &brvd_bold_14, &st_muted_, 690, y + 2, 88, 18);
+        const int y = 90 + static_cast<int>(i) * 24;
+        box(g, 30, y - 3, 740, 1, &st_line_);
+        text(g, pg, monitor_name(static_cast<Monitor>(i)), &brvd_bold_14, &st_txt_, 30, y + 2, 440, 18);
+        ready_since_[i] = text(g, pg, "--", &brvd_bold_14, &st_muted_, 500, y + 2, 120, 18, LV_TEXT_ALIGN_RIGHT);
+        ready_cycle_[i] = text(g, pg, "--", &brvd_bold_14, &st_muted_, 640, y + 2, 130, 18, LV_TEXT_ALIGN_RIGHT);
     }
+}
+
+void View::build_health_engine(lv_obj_t* g) {
+    constexpr int pg = 3;
+    warmups_ = metric(g, pg, 16, 56, 248, 144, "WARM-UPS SINCE CLR", "", false, &brvd_ic_coolant);
+    dist_clear_ = metric(g, pg, 276, 56, 248, 144, "DISTANCE SINCE CLR", "km", false, &brvd_ic_route);
+    dist_mil_ = metric(g, pg, 536, 56, 248, 144, "DISTANCE, MIL ON", "km", false, &brvd_ic_alert);
+    fuel_system_ = metric(g, pg, 16, 212, 248, 144, "FUEL SYSTEM B1", "", false, &brvd_ic_fuel);
+    stft_ = metric(g, pg, 276, 212, 248, 144, "SHORT-TERM TRIM B1", "%", false, &brvd_ic_speed);
+    ltft_ = metric(g, pg, 536, 212, 248, 144, "LONG-TERM TRIM B1", "%", false, &brvd_ic_speed);
+}
+
+void View::set_health_tab(HealthTab tab) {
+    health_tab_ = tab;
+    for (std::size_t i = 0; i < health_group_.size(); ++i) {
+        if (i == static_cast<std::size_t>(tab)) lv_obj_remove_flag(health_group_[i], LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(health_group_[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    refresh_health();
+}
+void View::refresh_health() {
+    const auto& c = palette(theme_);
+    for (std::size_t i = 0; i < 3; ++i) segment(health_buttons_[i], i == static_cast<std::size_t>(health_tab_));
+    if (!have_model_) return;
+    const auto& m = model_;
+    const int listed = m.dtc_list_ok ? m.dtc_listed : 0;
+    const int per = static_cast<int>(kDtcPerPage);
+    const int pages = std::max(1, (listed + per - 1) / per);
+    dtc_page_ = std::clamp(dtc_page_, 0, pages - 1);
+    static const char* const kCategory[] = {"Powertrain", "Chassis", "Body", "Network"};
+    for (int i = 0; i < per; ++i) {
+        const int index = dtc_page_ * per + i;
+        const auto cell = static_cast<std::size_t>(i);
+        if (index < listed) {
+            const auto& code = m.dtc_codes[static_cast<std::size_t>(index)];
+            const char* kind = code[0] == 'P' ? kCategory[0] : code[0] == 'C' ? kCategory[1] : code[0] == 'B' ? kCategory[2] : kCategory[3];
+            set_text(dtc_code_[cell], code.data());
+            set_text(dtc_category_[cell], kind);
+            tone(dtc_code_[cell], Tone::Warn, true);
+        } else { set_text(dtc_code_[cell], ""); set_text(dtc_category_[cell], ""); }
+    }
+    for (auto* div : dtc_dividers_) {
+        if (!div) continue;
+        if (listed > 0) lv_obj_remove_flag(div, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(div, LV_OBJ_FLAG_HIDDEN);
+    }
+    set_text(dtc_status_, m.dtc_state.text.data());
+    tone(dtc_status_, m.dtc_state.tone, m.dtc_state.current);
+    if (!m.dtc_list_ok) {
+        set_text(dtc_message_, "CODE LIST UNAVAILABLE"); tone(dtc_message_, Tone::Warn, true);
+        set_text(dtc_reason_, m.dtc_reason);
+    } else if (listed == 0) {
+        set_text(dtc_message_, "NO STORED CODES"); tone(dtc_message_, Tone::Accent, true);
+        set_text(dtc_reason_, "The ECU reported no stored trouble codes (Mode 03)");
+    } else { set_text(dtc_message_, ""); set_text(dtc_reason_, ""); }
+    char range[40];
+    if (listed > 0) std::snprintf(range, sizeof range, "%d-%d OF %d", dtc_page_ * per + 1, std::min(listed, (dtc_page_ + 1) * per), listed);
+    else range[0] = '\0';
+    set_text(dtc_range_, range);
+    const bool states[] = {dtc_page_ > 0, dtc_page_ + 1 < pages};
+    for (int k = 0; k < 2; ++k) {
+        auto* button = health_buttons_[static_cast<std::size_t>(3 + k)];
+        if (states[k]) lv_obj_remove_state(button, LV_STATE_DISABLED); else lv_obj_add_state(button, LV_STATE_DISABLED);
+        lv_obj_set_style_text_color(lv_obj_get_child(button, 0), color(states[k] ? c.accent : c.muted), 0);
+    }
+    set_text(ready_summary_, m.ready_summary.text.data());
+    tone(ready_summary_, m.ready_summary.tone, m.ready_summary.current);
+}
+void View::health_action(int action) {
+    if (action >= 0 && action < 3) { set_health_tab(static_cast<HealthTab>(action)); return; }
+    if (action == 3) --dtc_page_; else if (action == 4) ++dtc_page_; else return;
+    refresh_health();
+}
+void View::health_event(lv_event_t* event) {
+    auto* context = static_cast<NavContext*>(lv_event_get_user_data(event));
+    context->view->health_action(context->index);
+}
+void View::health_save_event(lv_event_t* event) {
+    auto* view = static_cast<View*>(lv_event_get_user_data(event));
+    if (view->health_save_cb_) view->health_save_cb_(view->health_save_ctx_);
+}
+void View::set_health_save_status(const char* value, Tone tone_val) {
+    health_save_tone_ = tone_val;
+    if (!health_save_status_) return;
+    set_text(health_save_status_, value ? value : "");
+    tone(health_save_status_, health_save_tone_, true);
 }
 
 void View::build_settings(lv_obj_t* p) {
     constexpr int pg = 4;
-    text(p, pg, "Settings", &brvd_bold_22, &st_txt_, 16, 6, 300, 26);
+    icon(p, &brvd_ic_sliders, 16, 10, &st_icon_accent_);
+    text(p, pg, "Settings", &brvd_bold_22, &st_txt_, 38, 6, 280, 26);
     card(p, 16, 40, 372, 320);
-    text(p, pg, "CONNECTIVITY", &brvd_bold_14, &st_muted_, 30, 50, 200, 16);
+    icon(p, &brvd_ic_ble, 30, 50, &st_icon_muted_);
+    text(p, pg, "CONNECTIVITY", &brvd_bold_14, &st_muted_, 50, 50, 200, 16);
     const char* names[] = {"Adapter", "Bluetooth manager", "Wi-Fi", "Data source", "Speed/RPM alerts"};
     for (int i = 0; i < 5; ++i) {
         const int y = 76 + i * 56;
@@ -313,14 +563,15 @@ void View::build_settings(lv_obj_t* p) {
     source_value_ = text(p, pg, "--", &brvd_bold_14, &st_txt_, 204, 76 + 168 + 14, 170, 18, LV_TEXT_ALIGN_RIGHT);
     alert_buttons_[static_cast<std::size_t>(AlertAction::Open)] = button(p, 274, 76 + 224 + 4, 100, 36, "OPEN", &brvd_bold_16);
     card(p, 400, 40, 384, 320);
-    text(p, pg, "DISPLAY AND SYSTEM", &brvd_bold_14, &st_muted_, 414, 50, 240, 16);
-    const char* right_names[] = {"Theme", "Brightness", "Resolution", "Storage", "Time", "Build"};
-    const char* right_values[] = {"", "", "800 x 480", "Not connected", "Unverified", "UX5 prototype"};
+    icon(p, &brvd_ic_sliders, 414, 50, &st_icon_muted_);
+    text(p, pg, "DISPLAY AND SYSTEM", &brvd_bold_14, &st_muted_, 434, 50, 240, 16);
+    const char* right_names[] = {"Theme", "Brightness", "Screen sleep", "Storage", "Time", "Build"};
+    const char* right_values[] = {"", "", "", "Not connected", "Unverified", "UX5 prototype"};
     for (int i = 0; i < 6; ++i) {
         const int y = 72 + i * 46;
         if (i > 0) box(p, 414, y - 2, 356, 1, &st_line_);
         text(p, pg, right_names[i], &brvd_bold_16, &st_txt_, 414, y + 10, 150, 20);
-        if (i >= 2) {
+        if (i >= 3) {
             auto* val = text(p, pg, right_values[i], &brvd_bold_16, &st_txt_, 570, y + 10, 200, 20, LV_TEXT_ALIGN_RIGHT);
             if (i == 3) storage_value_ = val;
             if (i == 4) time_value_ = val;
@@ -338,6 +589,13 @@ void View::build_settings(lv_obj_t* p) {
     for (int i = 0; i < 2; ++i) {
         brightness_context_[i] = {this, i == 0 ? -static_cast<int>(kBrightnessStep) : static_cast<int>(kBrightnessStep)};
         lv_obj_add_event_cb(brightness_buttons_[i], brightness_event, LV_EVENT_CLICKED, &brightness_context_[i]);
+    }
+    sleep_buttons_[0] = button(p, 594, 168, 48, 34, "-", &brvd_bold_16);
+    sleep_value_ = text(p, pg, "3m", &brvd_bold_16, &st_txt_, 646, 175, 72, 20, LV_TEXT_ALIGN_CENTER);
+    sleep_buttons_[1] = button(p, 722, 168, 48, 34, "+", &brvd_bold_16);
+    for (int i = 0; i < 2; ++i) {
+        sleep_context_[i] = {this, i == 0 ? -1 : +1};
+        lv_obj_add_event_cb(sleep_buttons_[i], sleep_event, LV_EVENT_CLICKED, &sleep_context_[i]);
     }
     {
         const auto index = static_cast<std::size_t>(AlertAction::Open);
@@ -460,6 +718,16 @@ void View::brightness_event(lv_event_t* event) {
     context->view->set_brightness(static_cast<std::uint8_t>(next));
     if (context->view->brightness_cb_) context->view->brightness_cb_(context->view->brightness_ctx_, context->view->brightness_);
 }
+void View::sleep_event(lv_event_t* event) {
+    auto* context = static_cast<NavContext*>(lv_event_get_user_data(event));
+    int pos = 0;
+    for (std::size_t i = 0; i < kSleepPresets.size(); ++i)
+        if (kSleepPresets[i] == context->view->sleep_minutes_) { pos = static_cast<int>(i); break; }
+    const int next = std::clamp<int>(pos + context->index, 0, static_cast<int>(kSleepPresets.size()) - 1);
+    if (next == pos) return;
+    context->view->set_sleep_minutes(kSleepPresets[static_cast<std::size_t>(next)]);
+    if (context->view->sleep_cb_) context->view->sleep_cb_(context->view->sleep_ctx_, context->view->sleep_minutes_);
+}
 
 lv_obj_t* View::button(lv_obj_t* parent, int x, int y, int w, int h, const char* caption, const lv_font_t* font, int page) {
     auto* object = lv_obj_create(parent);
@@ -475,7 +743,7 @@ lv_obj_t* View::button(lv_obj_t* parent, int x, int y, int w, int h, const char*
     lv_obj_set_pos(label, 0, (h - 2 - lh) / 2); lv_obj_set_size(label, w - 2, lh);
     lv_obj_set_style_text_font(label, font, 0);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-    labels_.push_back({label, x + 1, y + kHeader + 1 + (h - 2 - lh) / 2, w - 2, lh, page});
+    labels_.push_back({label, x + 1, y + kHeader + 1 + (h - 2 - lh) / 2, w - 2, lh, page, build_group_});
     return object;
 }
 
@@ -496,9 +764,14 @@ void View::apply_palette() {
     lv_style_set_bg_color(&st_backing_, color(c.photo_back));
     lv_style_set_bg_color(&st_dot_, color(c.accent));
     lv_style_set_bg_color(&st_button_, color(c.panel)); lv_style_set_border_color(&st_button_, color(c.line));
+    lv_style_set_image_recolor(&st_icon_muted_, color(c.muted));
+    lv_style_set_image_recolor(&st_icon_accent_, color(c.accent));
     for (auto* style : {&st_bg_, &st_card_, &st_hero_card_, &st_line_, &st_txt_, &st_muted_, &st_accent_, &st_warn_,
-                        &st_track_, &st_fill_, &st_nav_idle_, &st_nav_on_, &st_backing_, &st_dot_, &st_button_})
+                        &st_track_, &st_fill_, &st_nav_idle_, &st_nav_on_, &st_backing_, &st_dot_, &st_button_,
+                        &st_icon_muted_, &st_icon_accent_})
         lv_obj_report_style_change(style);
+    for (std::size_t i = 0; i < nav_icons_.size(); ++i)
+        if (nav_icons_[i]) lv_obj_set_style_image_recolor(nav_icons_[i], color(i == static_cast<std::size_t>(page_) ? c.accent : c.muted), 0);
     if (speed_arc_) {
         lv_obj_set_style_arc_color(speed_arc_, color(c.line), LV_PART_MAIN);
         lv_obj_set_style_arc_color(speed_arc_, color(c.accent), LV_PART_INDICATOR);
@@ -519,7 +792,11 @@ void View::apply_palette() {
     if (bluetooth_button_) lv_obj_set_style_text_color(lv_obj_get_child(bluetooth_button_, 0), color(c.accent), 0);
     if (wifi_button_) lv_obj_set_style_text_color(lv_obj_get_child(wifi_button_, 0), color(c.accent), 0);
     if (wifi_value_) lv_obj_set_style_text_color(wifi_value_, color(wifi_connected_ ? c.accent : c.muted), 0);
+    if (health_save_button_) lv_obj_set_style_text_color(lv_obj_get_child(health_save_button_, 0), color(c.accent), 0);
+    if (health_save_status_) tone(health_save_status_, health_save_tone_, true);
     for (auto* b : brightness_buttons_)
+        if (b) lv_obj_set_style_text_color(lv_obj_get_child(b, 0), color(c.accent), 0);
+    for (auto* b : sleep_buttons_)
         if (b) lv_obj_set_style_text_color(lv_obj_get_child(b, 0), color(c.accent), 0);
     header_.set_theme(theme_);
     refresh_alerts();
@@ -555,11 +832,14 @@ void View::set_header_status(const HeaderStatus& status) {
 void View::set_page(Page page) {
     page_ = page;
     if (alerts_open_ && page != Page::Settings) open_alerts(false);
+    const auto& c = palette(theme_);
     for (std::size_t i = 0; i < pages_.size(); ++i) {
-        if (i == static_cast<std::size_t>(page)) lv_obj_remove_flag(pages_[i], LV_OBJ_FLAG_HIDDEN);
+        const bool active = i == static_cast<std::size_t>(page);
+        if (active) lv_obj_remove_flag(pages_[i], LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(pages_[i], LV_OBJ_FLAG_HIDDEN);
-        if (i == static_cast<std::size_t>(page)) lv_obj_add_state(nav_[i], LV_STATE_CHECKED);
+        if (active) lv_obj_add_state(nav_[i], LV_STATE_CHECKED);
         else lv_obj_remove_state(nav_[i], LV_STATE_CHECKED);
+        if (nav_icons_[i]) lv_obj_set_style_image_recolor(nav_icons_[i], color(active ? c.accent : c.muted), 0);
     }
 }
 void View::step_page(int delta) {
@@ -638,6 +918,20 @@ void View::set_brightness(std::uint8_t percent) {
         set_text(brightness_value_, buf);
     }
 }
+std::uint8_t View::sanitize_sleep_minutes(std::uint8_t minutes) noexcept {
+    for (auto preset : kSleepPresets)
+        if (preset == minutes) return preset;
+    return kDefaultSleepMinutes;
+}
+void View::set_sleep_minutes(std::uint8_t minutes) {
+    sleep_minutes_ = sanitize_sleep_minutes(minutes);
+    if (sleep_value_) {
+        char buf[8];
+        if (sleep_minutes_ == 0) std::snprintf(buf, sizeof buf, "OFF");
+        else std::snprintf(buf, sizeof buf, "%um", static_cast<unsigned>(sleep_minutes_));
+        set_text(sleep_value_, buf);
+    }
+}
 
 void View::update(const Model& m) {
     model_ = m; have_model_ = true;
@@ -684,16 +978,16 @@ void View::update(const Model& m) {
     apply_row(vin_, m.vin);
     for (std::size_t i = 0; i < kVehicleRows; ++i) apply_row(vehicle_values_[i], m.vehicle_rows[i]);
 
-    apply_metric(distance_, m.distance); apply_metric(journey_time_, m.journey_time); apply_metric(avg_speed_, m.avg_speed);
-    apply_row(fuel_used_, m.fuel_used); apply_row(avg_consumption_, m.avg_consumption); apply_row(moving_time_, m.moving_time);
+    refresh_journeys();
 
     apply_row(mil_, m.mil); apply_row(dtc_, m.dtc);
-    apply_row(warmups_, m.warmups); apply_row(dist_clear_, m.dist_since_clear); apply_row(fuel_system_, m.fuel_system);
-    apply_row(stft_, m.stft); apply_row(ltft_, m.ltft);
+    apply_metric(warmups_, m.warmups); apply_metric(dist_clear_, m.dist_since_clear); apply_metric(fuel_system_, m.fuel_system);
+    apply_metric(stft_, m.stft); apply_metric(ltft_, m.ltft); apply_metric(dist_mil_, m.dist_mil);
     for (std::size_t i = 0; i < kMonitorCount; ++i) {
         apply_row(ready_since_[i], m.ready_since_clear[i]); apply_row(ready_cycle_[i], m.ready_this_cycle[i]);
     }
     set_text(source_value_, m.source_badge);
+    refresh_health();
 }
 
 void View::nav_event(lv_event_t* event) {
@@ -758,6 +1052,7 @@ bool View::bounds_ok() const {
         if (label.page == kAlertPage) { if (!(alerts_open_ && page_ == Page::Settings)) continue; }
         else if (label.page >= 0 && (label.page != static_cast<int>(page_) || (label.page == static_cast<int>(Page::Settings) && alerts_open_))) continue;
         const char* value = lv_label_get_text(label.object);
+        if (label.group >= 0 && label.page == static_cast<int>(Page::Health) && label.group != static_cast<int>(health_tab_)) continue;
         lv_point_t size{};
         lv_text_get_size(&size, value, lv_obj_get_style_text_font(label.object, LV_PART_MAIN), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
         if (size.x > label.w || size.y > label.h || label.x < 0 || label.y < 0 || label.x + label.w > 800 || label.y + label.h > 480) {
