@@ -93,13 +93,14 @@ add_library(brvd_graphite ${BRVD_GRAPHITE_MODEL_SOURCES} ${BRVD_GRAPHITE_VIEW_SO
 target_include_directories(brvd_graphite PUBLIC "${ROOT}/ui/graphite")
 target_link_libraries(brvd_graphite PUBLIC lvgl::lvgl brvd_portable)
 add_executable(brvd_graphite_tests graphite_tests.cpp
+  "${ROOT}/main/bluetooth_graphite_view.cpp" "${ROOT}/firmware/brvd_ble/device_manager.cpp"
   "${ROOT}/main/wifi_graphite_view.cpp" "${ROOT}/firmware/brvd_wifi/network_manager.cpp")
-target_include_directories(brvd_graphite_tests PRIVATE "${ROOT}/main" "${ROOT}/firmware/brvd_wifi")
+target_include_directories(brvd_graphite_tests PRIVATE "${ROOT}/main" "${ROOT}/firmware/brvd_ble" "${ROOT}/firmware/brvd_wifi")
 target_link_libraries(brvd_graphite_tests PRIVATE brvd_host brvd_graphite)
 foreach(target brvd_graphite brvd_graphite_tests)
   set_target_properties(${target} PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
 endforeach()
-foreach(case render states badges navigation alerts wifi determinism lifecycle)
+foreach(case render states badges navigation alerts bluetooth wifi determinism lifecycle)
   add_test(NAME UX5_${case} COMMAND brvd_graphite_tests ${case})
   set_tests_properties(UX5_${case} PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy;BRVD_TEST_CAPTURE_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/UX5-${case}" WORKING_DIRECTORY "${ROOT}" TIMEOUT 120)
 endforeach()

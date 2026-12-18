@@ -1,4 +1,5 @@
 // Graphite Automotive UX5 view tests (LVGL 9.4.0 software render via the SDL dummy driver).
+#include "bluetooth_graphite_view.hpp"
 #include "graphite_scene.hpp"
 #include "runtime.hpp"
 #include "view.hpp"
@@ -25,8 +26,64 @@ void capture(desktop::Host& host, const char* tag, gfx::Page page, gfx::Theme th
 void click(lv_obj_t* object) { lv_obj_send_event(object, LV_EVENT_CLICKED, nullptr); }
 int g_bluetooth = 0;
 int g_wifi = 0;
-void bluetooth(void* context) { ++*static_cast<int*>(context); }
+void open_bluetooth(void* context) { ++*static_cast<int*>(context); }
 void open_wifi(void* context) { ++*static_cast<int*>(context); }
+
+struct DemoBleEnv {
+    static inline bluetooth::Radio radio = bluetooth::Radio::Ready;
+    static inline bluetooth::PhoneTimeStatus phone{};
+    static bluetooth::Page read(unsigned) {
+        bluetooth::Page p{};
+        p.radio = radio;
+        p.count = 1;
+        std::snprintf(p.rows[0].name, sizeof(p.rows[0].name), "%s", "IOS-Vlink");
+        std::snprintf(p.rows[0].address, sizeof(p.rows[0].address), "%s", "D2:E0:2F:8D:56:06");
+        p.rows[0].rssi = -51;
+        p.rows[0].address_type = 1;
+        return p;
+    }
+    static void scan() { radio = bluetooth::Radio::Ready; }
+    static bluetooth::PhoneTimeStatus read_phone() { return phone; }
+    static bool start_phone(bool manual) {
+        phone.active = true;
+        phone.state = manual ? bluetooth::PhoneSync::Pairing : bluetooth::PhoneSync::WaitingBoot;
+        phone.remaining_sec = manual ? 60 : 8;
+        std::snprintf(phone.detail, sizeof(phone.detail), "%s", "iPhone Settings -> Bluetooth -> BRVD");
+        return true;
+    }
+    static void stop_phone() {
+        phone.active = false;
+        phone.state = bluetooth::PhoneSync::Idle;
+    }
+    static void forget_phone() {
+        phone = bluetooth::PhoneTimeStatus{};
+    }
+    static void tick_phone(std::uint32_t) {}
+};
+
+struct DemoBleLiveTransport final : bluetooth::ConnectionTransport {
+    bluetooth::Link st{bluetooth::Link::Disconnected};
+    unsigned starts{};
+    void start(const bluetooth::Device&, bool, std::uint32_t) override {
+        ++starts;
+        st = bluetooth::Link::Connected;
+    }
+    bluetooth::Link poll(std::uint32_t) override { return st; }
+    void pair() override {}
+    void disconnect() override { st = bluetooth::Link::Disconnected; }
+};
+
+struct DemoBleStore final : bluetooth::PeerStore {
+    bluetooth::Device peer{};
+    bool has{};
+    bool load(bluetooth::Device& out) const override {
+        if (!has) return false;
+        out = peer;
+        return true;
+    }
+    bool save(const bluetooth::Device& d) override { peer = d; has = true; return true; }
+    void clear() override { peer = bluetooth::Device{}; has = false; }
+};
 
 struct DemoWifiEnv {
     static inline wifi::Radio radio = wifi::Radio::Ready;
@@ -95,11 +152,19 @@ int main(int argc, char** argv) try {
         for (int cycle = 0; cycle < 20; ++cycle) {
             {
                 desktop::Host host; gfx::View view(lv_screen_active());
+                DemoBleLiveTransport bt_live; bluetooth::SimulatedTransport bt_sim; DemoBleStore bt_store;
+                bluetooth::GraphiteBluetoothView bview(
+                    {&DemoBleEnv::read, &DemoBleEnv::scan}, bt_live, bt_sim, &bt_store,
+                    {&DemoBleEnv::read_phone, &DemoBleEnv::start_phone, &DemoBleEnv::stop_phone,
+                     &DemoBleEnv::forget_phone, &DemoBleEnv::tick_phone});
+                bview.mount(lv_screen_active());
                 DemoWifiTransport wt; DemoWifiStore ws;
                 wifi::GraphiteWifiView wview({&DemoWifiEnv::read, &DemoWifiEnv::scan, &DemoWifiEnv::set_enabled}, wt, &ws);
                 wview.mount(lv_screen_active());
                 const auto scene = desktop::make_scene(desktop::SceneKind::Normal, false);
                 for (int page = 0; page < 5; ++page) show(host, view, scene, static_cast<gfx::Page>(page), page % 2 ? gfx::Theme::Light : gfx::Theme::Dark);
+                bview.open(gfx::Theme::Dark); host.render();
+                click(bview.back_button()); host.render();
                 wview.open(gfx::Theme::Dark); host.render();
                 click(wview.back_button()); host.render();
                 lv_mem_monitor_t memory{}; lv_mem_monitor(&memory);
@@ -145,7 +210,7 @@ int main(int argc, char** argv) try {
     } else if (selected == "navigation") {
         const auto scene = desktop::make_scene(desktop::SceneKind::Normal, false);
         view.update(gfx::present(scene.snapshot, scene.trip));
-        view.on_bluetooth(bluetooth, &g_bluetooth);
+        view.on_bluetooth(open_bluetooth, &g_bluetooth);
         view.on_wifi(open_wifi, &g_wifi);
         for (int page = 0; page < 5; ++page) {
             click(view.nav_button(static_cast<gfx::Page>(page)));
@@ -255,6 +320,74 @@ int main(int argc, char** argv) try {
         require(!view.alerts_open() && view.bounds_ok(), "panel closed");
         click(view.alert_button(gfx::View::AlertAction::Open));
         click(view.nav_button(gfx::Page::Drive)); require(!view.alerts_open(), "leaving Settings closes the panel");
+    } else if (selected == "bluetooth") {
+        DemoBleEnv::radio = bluetooth::Radio::Ready;
+        DemoBleEnv::phone = bluetooth::PhoneTimeStatus{};
+        DemoBleLiveTransport bt_live;
+        bluetooth::SimulatedTransport bt_sim;
+        DemoBleStore bt_store;
+        bluetooth::Device saved_vgate{};
+        std::snprintf(saved_vgate.name, sizeof(saved_vgate.name), "%s", "IOS-Vlink");
+        std::snprintf(saved_vgate.address, sizeof(saved_vgate.address), "%s", "D2:E0:2F:8D:56:06");
+        saved_vgate.address_type = 1;
+        bt_store.save(saved_vgate);
+
+        bluetooth::GraphiteBluetoothView bview(
+            {&DemoBleEnv::read, &DemoBleEnv::scan}, bt_live, bt_sim, &bt_store,
+            {&DemoBleEnv::read_phone, &DemoBleEnv::start_phone, &DemoBleEnv::stop_phone,
+             &DemoBleEnv::forget_phone, &DemoBleEnv::tick_phone});
+        lv_obj_t* main_scr = lv_screen_active();
+        bview.mount(main_scr);
+        const auto scene = desktop::make_scene(desktop::SceneKind::Normal, true);
+        const auto model = gfx::present(scene.snapshot, scene.trip);
+        view.update(model);
+        bview.set_badges(model.source_badge, model.ble_badge, model.obd_badge);
+
+        // Opening with saved Vgate auto-connects Vgate; tapping PAIR PHONE disconnects Vgate and advertises BRVD.
+        bview.open(gfx::Theme::Dark);
+        bview.update(200);
+        host.render();
+        require(lv_screen_active() == bview.screen(), "bluetooth screen opened");
+        require(bview.device_manager().state() == bluetooth::Link::Connected, "saved Vgate auto-connected");
+
+        click(bview.phone_button());
+        host.render();
+        require(DemoBleEnv::phone.active && bview.device_manager().state() == bluetooth::Link::Disconnected,
+                "PAIR PHONE paused Vgate and started phone CTS advertising");
+        require(std::strcmp(lv_label_get_text(lv_obj_get_child(bview.phone_button(), 0)), "STOP PAIR") == 0,
+                "phone button switched to STOP PAIR");
+
+        // Simulate iPhone CTS time read completing and disconnecting -> Vgate automatically reconnects!
+        DemoBleEnv::phone.active = false;
+        DemoBleEnv::phone.state = bluetooth::PhoneSync::Synced;
+        DemoBleEnv::phone.bonded = true;
+        DemoBleEnv::phone.time_synced = true;
+        std::snprintf(DemoBleEnv::phone.time_text, sizeof(DemoBleEnv::phone.time_text), "%s", "2026-12-18 09:35");
+        std::snprintf(DemoBleEnv::phone.detail, sizeof(DemoBleEnv::phone.detail), "%s", "Synced 2026-12-18 09:35 -> Vgate");
+        bview.update(400);
+        bview.update(600);
+        host.render();
+        require(bview.device_manager().state() == bluetooth::Link::Connected && bt_live.starts >= 2,
+                "Vgate automatically reconnected right after iPhone CTS sync disconnected");
+        require(std::strcmp(lv_label_get_text(lv_obj_get_child(bview.phone_button(), 0)), "SYNC PHONE") == 0,
+                "bonded phone shows SYNC PHONE");
+        require(!lv_obj_has_flag(bview.forget_phone_button(), LV_OBJ_FLAG_HIDDEN),
+                "UNPAIR PHONE visible when phone bonded");
+
+        bview.set_theme(gfx::Theme::Light);
+        host.render();
+        click(bview.forget_phone_button());
+        host.render();
+        require(!DemoBleEnv::phone.bonded && lv_obj_has_flag(bview.forget_phone_button(), LV_OBJ_FLAG_HIDDEN),
+                "UNPAIR PHONE cleared bond and hid button");
+        click(bview.back_button());
+        host.render();
+        require(lv_screen_active() == main_scr, "returned to main screen from bluetooth");
+
+        view.set_page(gfx::Page::Settings);
+        view.set_time_text("2026-12-18 09:35");
+        host.render();
+        require(view.bounds_ok(), "settings bounds after BLE phone time sync");
     } else if (selected == "wifi") {
         DemoWifiEnv::radio = wifi::Radio::Ready;
         DemoWifiEnv::count = 0;

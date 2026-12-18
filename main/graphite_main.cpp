@@ -38,7 +38,8 @@ struct Firmware {
     brvd::EspClock clock;
     brvd::bluetooth::SimulatedTransport simulated_link;
     brvd::bluetooth::GraphiteBluetoothView bluetooth{
-        brvd_ble_discovery(), brvd_ble_gatt_transport(), simulated_link, &brvd_ble_peer_store()};
+        brvd_ble_discovery(), brvd_ble_gatt_transport(), simulated_link,
+        &brvd_ble_peer_store(), brvd_ble_phone_time_control()};
     brvd::wifi::GraphiteWifiView wifi{
         brvd_wifi_discovery(), brvd_wifi_station_transport(), &brvd_wifi_credential_store()};
     brvd::bluetooth::LivePoller poller{clock, brvd_ble_obd_transport()};
@@ -185,6 +186,13 @@ void sync_wifi_settings(Firmware& state) {
     char time_label[32]{};
     state.wifi.settings_wifi_label(wifi_label, sizeof(wifi_label));
     state.wifi.settings_time_label(time_label, sizeof(time_label));
+    const auto phone_ts = brvd_ble_phone_time_status();
+    if (phone_ts.time_synced && phone_ts.time_text[0]) {
+        std::snprintf(time_label, sizeof(time_label), "%s", phone_ts.time_text);
+    } else if (phone_ts.active) {
+        std::snprintf(time_label, sizeof(time_label), "%s",
+                      phone_ts.state == brvd::bluetooth::PhoneSync::Pairing ? "Pairing phone..." : "Phone sync...");
+    }
     state.view->set_wifi_status(wifi_label, state.wifi.connected());
     state.view->set_time_text(time_label);
 }
@@ -362,18 +370,19 @@ extern "C" void app_main() {
 
     for (;;) {
         const auto now = ticks();
+        brvd_ble_phone_sync_tick(now);
+        const bool phone_sync_active = brvd_ble_phone_time_status().active;
         if (!state->wifi_started &&
-            (brvd_ble_discovery().read(0).radio != brvd::bluetooth::Radio::Starting ||
-             now - state->boot_ms >= 6000)) {
+            ((!phone_sync_active && brvd_ble_discovery().read(0).radio != brvd::bluetooth::Radio::Starting) ||
+             now - state->boot_ms >= 14000)) {
             state->wifi_started = true;
             if (!brvd_wifi_start()) {
                 ESP_LOGE(kTag, "Wi-Fi task creation failed; Graphite UI remains active");
             }
         }
         const bool wifi_handshaking = state->wifi.manager().state() == brvd::wifi::Link::Connecting;
-        const bool ble_screen_open = lv_screen_active() != state->main_screen &&
-                                     lv_screen_active() != state->wifi.screen();
-        if (!wifi_handshaking || brvd_ble_obd_transport().connected() || ble_screen_open) {
+        const bool ble_screen_open = lv_screen_active() == state->bluetooth.screen();
+        if (!wifi_handshaking || brvd_ble_obd_transport().connected() || ble_screen_open || phone_sync_active) {
             state->bluetooth.update(now);
         }
         state->wifi.update(now);

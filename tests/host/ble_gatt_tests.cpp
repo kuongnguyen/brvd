@@ -264,11 +264,23 @@ int ble_gap_conn_cancel() {
     return 0;
 }
 
+uint16_t phone_active_conn = BLE_HS_CONN_HANDLE_NONE;
+bool phone_has_cts_1805 = true;
+bool phone_has_chr_2a2b = true;
+uint8_t phone_cts_payload[10] = {0xEA, 0x07, 12, 18, 9, 35, 42, 5, 0, 1}; // 2026-12-18 09:35:42 Fri
+
 int ble_gap_terminate(uint16_t conn_handle, uint8_t) {
     check(!in_critical, "ble_gap_terminate inside lock");
     ++terminates;
     if (conn_handle == active_conn) {
         emit_disconnect(conn_handle, 0x16);
+    } else if (conn_handle == phone_active_conn && test_phone_gap_cb) {
+        phone_active_conn = BLE_HS_CONN_HANDLE_NONE;
+        ble_gap_event ev{};
+        ev.type = BLE_GAP_EVENT_DISCONNECT;
+        ev.disconnect.reason = 0x16;
+        ev.disconnect.conn.conn_handle = conn_handle;
+        test_phone_gap_cb(&ev, test_phone_gap_arg);
     }
     return 0;
 }
@@ -287,7 +299,23 @@ int ble_gattc_disc_svc_by_uuid(uint16_t conn_handle, const ble_uuid_t* uuid,
                                int (*cb)(uint16_t, const ble_gatt_error*, const ble_gatt_svc*, void*),
                                void* arg) {
     check(!in_critical, "ble_gattc_disc_svc_by_uuid inside lock");
-    check(ble_uuid_u16(uuid) == 0x18F0, "expected 0x18F0 service lookup");
+    const uint16_t u16 = ble_uuid_u16(uuid);
+    if (u16 == 0x1805) {
+        ble_gatt_error err{};
+        if (phone_has_cts_1805) {
+            ble_gatt_svc svc{};
+            svc.start_handle = 0x0030;
+            svc.end_handle = 0x0034;
+            svc.uuid.u16.u.type = BLE_UUID_TYPE_16;
+            svc.uuid.u16.value = 0x1805;
+            err.status = 0;
+            cb(conn_handle, &err, &svc, arg);
+        }
+        err.status = BLE_HS_EDONE;
+        cb(conn_handle, &err, nullptr, arg);
+        return 0;
+    }
+    check(u16 == 0x18F0, "expected 0x18F0 or 0x1805 service lookup");
     ble_gatt_error err{};
     if (peer.has_svc_18f0) {
         ble_gatt_svc svc{};
@@ -307,6 +335,22 @@ int ble_gattc_disc_all_chrs(uint16_t conn_handle, uint16_t start_handle, uint16_
                             int (*cb)(uint16_t, const ble_gatt_error*, const ble_gatt_chr*, void*),
                             void* arg) {
     check(!in_critical, "ble_gattc_disc_all_chrs inside lock");
+    if (start_handle == 0x0030 && end_handle == 0x0034) {
+        ble_gatt_error err{};
+        if (phone_has_chr_2a2b) {
+            ble_gatt_chr cts{};
+            cts.def_handle = 0x0031;
+            cts.val_handle = 0x0032;
+            cts.properties = BLE_GATT_CHR_PROP_READ | BLE_GATT_CHR_PROP_NOTIFY;
+            cts.uuid.u16.u.type = BLE_UUID_TYPE_16;
+            cts.uuid.u16.value = 0x2A2B;
+            err.status = 0;
+            cb(conn_handle, &err, &cts, arg);
+        }
+        err.status = BLE_HS_EDONE;
+        cb(conn_handle, &err, nullptr, arg);
+        return 0;
+    }
     check(start_handle == 0x0010 && end_handle == 0x0018, "service handle range");
     ble_gatt_error err{};
     if (peer.has_rx_2af0) {
@@ -811,5 +855,209 @@ int main() {
         test_nvs_reset();
     }
 
-    std::puts("G7-R01 through G7-R15 BLE GATT, ELM327 ATH1, LivePoller & P2.7A NVS auto-reconnect tests passed");
+    // G7-R16: Pure BLE CTS (0x2A2B) 10-byte parser & ICT formatter validation.
+    {
+        std::int64_t utc_sec = 0;
+        const uint8_t valid_cts[10] = {0xEA, 0x07, 12, 18, 9, 35, 42, 5, 0, 1}; // 2026-12-18 09:35:42 ICT
+        check(brvd_ble_parse_cts_time(valid_cts, sizeof(valid_cts), utc_sec), "G7-R16 valid 10-byte CTS accepted");
+        char formatted[24]{};
+        brvd_ble_format_ict_time(utc_sec, formatted, sizeof(formatted));
+        check(std::strcmp(formatted, "2026-12-18 09:35") == 0, "G7-R16 round-trip ICT formatting exact");
+
+        const uint8_t leap_ok[10] = {0xEC, 0x07, 2, 29, 0, 5, 0, 2, 0, 0}; // 2028-02-29 00:05:00
+        check(brvd_ble_parse_cts_time(leap_ok, sizeof(leap_ok), utc_sec), "G7-R16 leap day 2028-02-29 accepted");
+        const uint8_t leap_bad[10] = {0xEA, 0x07, 2, 29, 12, 0, 0, 0, 0, 0}; // 2026-02-29 invalid
+        check(!brvd_ble_parse_cts_time(leap_bad, sizeof(leap_bad), utc_sec), "G7-R16 non-leap Feb 29 rejected");
+        const uint8_t old_year[10] = {0xE8, 0x07, 12, 31, 23, 59, 0, 0, 0, 0}; // 2024 rejected
+        check(!brvd_ble_parse_cts_time(old_year, sizeof(old_year), utc_sec), "G7-R16 pre-2025 year rejected");
+        check(!brvd_ble_parse_cts_time(valid_cts, 6, utc_sec), "G7-R16 truncated <7 byte payload rejected");
+    }
+
+    // Hook ble_gattc_read to return the 10-byte iOS CTS 0x2A2B characteristic payload.
+    test_gattc_read_hook = [](uint16_t conn_handle, uint16_t attr_handle,
+                              int (*cb)(uint16_t, const ble_gatt_error*, ble_gatt_attr*, void*), void* arg) -> int {
+        check(!in_critical, "ble_gattc_read inside lock");
+        check(attr_handle == 0x0032, "expected CTS 0x2A2B val_handle");
+        os_mbuf mbuf{phone_cts_payload, sizeof(phone_cts_payload)};
+        ble_gatt_attr attr{};
+        attr.handle = attr_handle;
+        attr.om = &mbuf;
+        ble_gatt_error err{};
+        err.status = 0;
+        cb(conn_handle, &err, &attr, arg);
+        return 0;
+    };
+
+    // G7-R17: Manual iPhone Pairing (60s window) -> SMP ENC_CHANGE -> CTS 0x1805/0x2A2B read ->
+    // immediate phone disconnect & adv stop -> automatic handoff to saved Vgate (IOS-Vlink).
+    test_nvs_reset();
+    test_bonded_peer_count = 0;
+    test_ble_system_epoch_sec = 0;
+    test_ble_now_us = 100000LL * 1000LL;
+    check(brvd_ble_peer_store().save(vgate_device()), "G7-R17 save Vgate peer");
+    ble_hs_cfg.sync_cb();
+    {
+        Manager mgr(brvd_ble_discovery(), brvd_ble_gatt_transport(), sim, &brvd_ble_peer_store());
+        check(!brvd_ble_phone_time_status().bonded && !brvd_ble_phone_time_status().active,
+              "G7-R17 starts with no bonded phone");
+
+        mgr.disconnect();
+        drain_events();
+        check(brvd_ble_start_phone_sync(true), "G7-R17 start manual 60s phone pairing");
+        drain_events();
+        check(test_adv_active && test_last_adv_duration_ms == 60000, "G7-R17 advertising started for 60000ms");
+        check(test_last_adv_uuid16 == 0x1811 && test_last_sol_uuid16 == 0x1805 && test_last_sol_num_128 == 1 &&
+              std::strcmp(test_last_rsp_name, "BRVD") == 0,
+              "G7-R17 advertises ANS 0x1811 + CTS 0x1805 solicitation + ANCS solicitation + BRVD name");
+
+        // Simulate iPhone connecting as Central to BRVD Peripheral (conn_handle = 41), then SMP encryption passing.
+        phone_active_conn = 41;
+        test_adv_active = false; // controller stops adv upon connection
+        {
+            ble_gap_event cev{};
+            cev.type = BLE_GAP_EVENT_CONNECT;
+            cev.connect.status = 0;
+            cev.connect.conn_handle = 41;
+            test_phone_gap_cb(&cev, test_phone_gap_arg);
+        }
+        check(brvd_ble_phone_time_status().state == brvd::bluetooth::PhoneSync::ReadingTime,
+              "G7-R17 enters ReadingTime on phone connect");
+        {
+            test_bonded_peer_count = 1;
+            ble_gap_event eev{};
+            eev.type = BLE_GAP_EVENT_ENC_CHANGE;
+            eev.enc_change.status = 0;
+            eev.enc_change.conn_handle = 41;
+            test_phone_gap_cb(&eev, test_phone_gap_arg);
+        }
+
+        // Reading 0x2A2B immediately set system clock, stopped adv, terminated phone_active_conn, and handed off!
+        const auto st = brvd_ble_phone_time_status();
+        check(!st.active && st.state == brvd::bluetooth::PhoneSync::Synced && st.bonded && st.time_synced,
+              "G7-R17 phone sync completed, bonded, and inactive after immediate disconnect");
+        check(phone_active_conn == BLE_HS_CONN_HANDLE_NONE && !test_adv_active,
+              "G7-R17 iPhone link disconnected and advertising off");
+        check(std::strcmp(st.time_text, "2026-12-18 09:35") == 0,
+              "G7-R17 system clock updated to exact iPhone CTS time");
+        check(brvd_ble_discovery().read(0).radio == Radio::Ready,
+              "G7-R17 BLE radio immediately Ready for Vgate handoff");
+
+        // Handoff to saved Vgate peer succeeds immediately!
+        mgr.resume_saved_reconnect(102000);
+        mgr.tick(102000);
+        check(mgr.state() == Link::Connecting, "G7-R17 Vgate connection launched right after phone disconnect");
+        drain_events();
+        emit_connect_ok(21);
+        mgr.tick(102100);
+        check(mgr.state() == Link::Connected, "G7-R17 Vgate ELM327 session Connected after phone time sync");
+        emit_disconnect(21, 0x13);
+        mgr.disconnect();
+        drain_events();
+    }
+
+    // G7-R18A: Cold boot with bonded iPhone + saved Vgate (clock unverified):
+    // Waits for iPhone first (holds off Vgate), reads time at t=2.0s, disconnects iPhone, then opens Vgate!
+    test_ble_system_epoch_sec = 0;
+    test_ble_now_us = 200000LL * 1000LL;
+    phone_cts_payload[4] = 14; // 14:20:10
+    phone_cts_payload[5] = 20;
+    phone_cts_payload[6] = 10;
+    ble_hs_cfg.sync_cb();
+    {
+        Manager boot_mgr(brvd_ble_discovery(), brvd_ble_gatt_transport(), sim, &brvd_ble_peer_store());
+        const auto boot_ps = brvd_ble_phone_time_status();
+        check(boot_ps.active && boot_ps.state == brvd::bluetooth::PhoneSync::WaitingBoot &&
+              test_adv_active && test_last_adv_duration_ms == 8000,
+              "G7-R18A boot enters 8000ms phone time-sync window automatically");
+        check(brvd_ble_discovery().read(0).radio == Radio::Starting,
+              "G7-R18A radio stays Starting during boot phone sync so Vgate waits");
+        boot_mgr.tick(201000);
+        check(boot_mgr.state() == Link::Disconnected, "G7-R18A Vgate held off while waiting for iPhone");
+
+        // At t = +2000ms, bonded iPhone auto-connects in background, encrypts, and serves CTS 0x2A2B.
+        test_ble_now_us = 202000LL * 1000LL;
+        phone_active_conn = 42;
+        test_adv_active = false;
+        {
+            ble_gap_event cev{};
+            cev.type = BLE_GAP_EVENT_CONNECT;
+            cev.connect.status = 0;
+            cev.connect.conn_handle = 42;
+            test_phone_gap_cb(&cev, test_phone_gap_arg);
+
+            ble_gap_event eev{};
+            eev.type = BLE_GAP_EVENT_ENC_CHANGE;
+            eev.enc_change.status = 0;
+            eev.enc_change.conn_handle = 42;
+            test_phone_gap_cb(&eev, test_phone_gap_arg);
+        }
+        const auto done_ps = brvd_ble_phone_time_status();
+        check(!done_ps.active && done_ps.state == brvd::bluetooth::PhoneSync::Synced &&
+              std::strcmp(done_ps.time_text, "2026-12-18 14:20") == 0 &&
+              phone_active_conn == BLE_HS_CONN_HANDLE_NONE,
+              "G7-R18A boot iPhone time synced and iPhone immediately disconnected at t=2.0s");
+        check(brvd_ble_discovery().read(0).radio == Radio::Ready,
+              "G7-R18A radio transitions to Ready as soon as iPhone disconnects");
+
+        // On the very next tick, Vgate auto-connects without waiting for the remaining 6 seconds!
+        boot_mgr.tick(202050);
+        check(boot_mgr.state() == Link::Connecting, "G7-R18A Vgate connects immediately at t=2.05s");
+        drain_events();
+        emit_connect_ok(22);
+        boot_mgr.tick(202150);
+        check(boot_mgr.state() == Link::Connected, "G7-R18A Vgate Connected after boot phone handoff");
+        emit_disconnect(22, 0x13);
+        boot_mgr.disconnect();
+        drain_events();
+    }
+
+    // G7-R18B: Cold boot with bonded iPhone NOT in range -> waits 8000ms max, stops adv, and connects Vgate!
+    test_ble_system_epoch_sec = 0;
+    test_ble_now_us = 300000LL * 1000LL;
+    ble_hs_cfg.sync_cb();
+    {
+        Manager absent_mgr(brvd_ble_discovery(), brvd_ble_gatt_transport(), sim, &brvd_ble_peer_store());
+        check(brvd_ble_phone_time_status().active && test_adv_active,
+              "G7-R18B advertising active at boot");
+        test_ble_now_us = 307999LL * 1000LL;
+        brvd_ble_phone_sync_tick(307999);
+        drain_events();
+        absent_mgr.tick(307999);
+        check(brvd_ble_phone_time_status().active && absent_mgr.state() == Link::Disconnected,
+              "G7-R18B still waiting at 7999ms");
+
+        test_ble_now_us = 308000LL * 1000LL;
+        brvd_ble_phone_sync_tick(308000);
+        drain_events();
+        check(!brvd_ble_phone_time_status().active &&
+              brvd_ble_phone_time_status().state == brvd::bluetooth::PhoneSync::TimedOut &&
+              !test_adv_active &&
+              brvd_ble_discovery().read(0).radio == Radio::Ready,
+              "G7-R18B 8000ms timeout stops phone advertising and releases BLE radio");
+
+        absent_mgr.tick(308000);
+        check(absent_mgr.state() == Link::Connecting,
+              "G7-R18B Vgate auto-connect starts immediately at 8000ms after phone timeout");
+        drain_events();
+        emit_connect_ok(23);
+        absent_mgr.tick(308100);
+        check(absent_mgr.state() == Link::Connected, "G7-R18B Vgate Connected after phone absence fallback");
+        emit_disconnect(23, 0x13);
+        absent_mgr.disconnect();
+        drain_events();
+    }
+
+    // G7-R19: Unpairing phone clears NimBLE bond + phone_bond NVS key while keeping Vgate peer intact.
+    brvd_ble_forget_phone();
+    drain_events();
+    check(!brvd_ble_phone_time_status().bonded && test_bonded_peer_count == 0 && !test_nvs_phone_bond_present,
+          "G7-R19 forget_phone cleared NimBLE bonds and phone_bond NVS flag");
+    {
+        Device check_vgate{};
+        check(brvd_ble_peer_store().load(check_vgate) && std::strcmp(check_vgate.name, "IOS-Vlink") == 0,
+              "G7-R19 Vgate saved peer preserved when unpairing phone");
+    }
+    test_nvs_reset();
+
+    std::puts("G7-R01 through G7-R19 BLE GATT, ELM327 ATH1, LivePoller, NVS & iPhone CTS time-sync tests passed");
 }

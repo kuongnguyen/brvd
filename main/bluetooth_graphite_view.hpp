@@ -12,8 +12,9 @@ namespace brvd::bluetooth {
 class GraphiteBluetoothView {
 public:
     GraphiteBluetoothView(Discovery discovery, ConnectionTransport& live_connection,
-                          ConnectionTransport& simulated_connection, PeerStore* store = nullptr)
-        : manager(discovery, live_connection, simulated_connection, store) {}
+                          ConnectionTransport& simulated_connection, PeerStore* store = nullptr,
+                          PhoneTimeControl phone_time = {})
+        : manager(discovery, live_connection, simulated_connection, store), phone_time_(phone_time) {}
     GraphiteBluetoothView(const GraphiteBluetoothView&) = delete;
     GraphiteBluetoothView& operator=(const GraphiteBluetoothView&) = delete;
 
@@ -26,6 +27,11 @@ public:
     void update(std::uint32_t now);
     bool simulated_mode() const { return manager.simulated(); }
     bool has_saved_peer() const { return manager.has_saved_peer(); }
+    lv_obj_t* screen() const noexcept { return screen_; }
+    lv_obj_t* back_button() const noexcept { return back_button_; }
+    lv_obj_t* phone_button() const noexcept { return phone_button_; }
+    lv_obj_t* forget_phone_button() const noexcept { return forget_phone_button_; }
+    const Manager& device_manager() const noexcept { return manager; }
 
 private:
     struct Row { lv_obj_t *button, *name, *address, *type, *rssi; };
@@ -35,18 +41,23 @@ private:
                    int x, int y, int w, int h, lv_text_align_t align = LV_TEXT_ALIGN_LEFT);
     lv_obj_t* button(lv_obj_t* parent, int x, int y, int w, int h, const char* caption, const lv_font_t* font,
                      bool primary = false);
+    PhoneTimeStatus read_phone_time() const;
+    void sync_phone_handoff(std::uint32_t now);
     void apply_palette();
     static void clicked(lv_event_t* event);
     void handle(lv_obj_t* target);
     void render();
 
     Manager manager;
+    PhoneTimeControl phone_time_{};
+    bool phone_was_active_{};
+    bool resume_vgate_after_phone_{};
     gfx::Theme theme_{gfx::Theme::Dark};
     lv_obj_t *home_{}, *screen_{}, *content_{};
     lv_obj_t *source_badge_{}, *ble_badge_{}, *obd_badge_{};
     lv_obj_t *live_button_{}, *sim_button_{}, *scan_button_{}, *previous_button_{}, *next_button_{};
-    lv_obj_t *back_button_{}, *forget_button_{}, *action_button_{};
-    lv_obj_t *status_{}, *empty_{}, *range_{}, *saved_{}, *link_{}, *peer_{}, *detail_{};
+    lv_obj_t *back_button_{}, *phone_button_{}, *forget_phone_button_{}, *forget_button_{}, *action_button_{};
+    lv_obj_t *phone_status_{}, *status_{}, *empty_{}, *range_{}, *saved_{}, *link_{}, *peer_{}, *detail_{};
     Row rows_[page_size]{};
     Page shown_{};
     unsigned first_{};

@@ -176,7 +176,21 @@ no fuel level, range or price. Implemented in `brvd/derived.hpp`.
   2026-12-17 (Linux): host CTest `46/46` (`ux5_wifi_manager` incl. production `wifi_manager.cpp` + NVS/privacy checks)
   and LVGL 9.4.0 emulator CTest `8/8` (`UX5_render`, `states`, `badges`, `navigation`, `alerts`, `wifi`, `determinism`,
   `lifecycle`) PASS. Unverified in this environment (ESP-IDF v6.1.1 toolchain not installed on host VM): `esp32p4`
-  firmware binary build (`idf.py -B build-ux5 build`) and physical ESP32-P4/C6 Wi-Fi + live BLE OBD coexistence.
+  firmware binary build (`idf.py -B build-ux5 build`) and physical ESP32-P4/C6 Wi-Fi + live BLE OBD coexistence
+  (subsequently hardware-verified by owner on 2026-12-18: `heap_I = 144,152 B`, `min_I = 141,560 B`, STA IP + `SNTP_SYNC PASS`).
+- BLE iPhone Current Time Service boot sync & Vgate handoff (UX5.13, `firmware/brvd_ble/`, `main/bluetooth_graphite_view.{hpp,cpp}`):
+  enables NimBLE Peripheral + Broadcaster + NVS bond persistence (`CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y`,
+  `CONFIG_BT_NIMBLE_ROLE_BROADCASTER=y`, `CONFIG_BT_NIMBLE_NVS_PERSIST=y`) alongside Central Vgate OBD-II with zero
+  concurrent BLE links during driving. Reached via Settings → Bluetooth manager → `OPEN` (`PAIR PHONE` / `SYNC PHONE` /
+  `STOP PAIR` + `UNPAIR PHONE`): advertises `"BRVD"` (`0x1811` + `0x1805` CTS solicitation + `ANCS` solicitation for iOS
+  Settings visibility and background auto-reconnect), bonds via SMP Just Works (`ENC` + `ID`/IRK keys persisted in NVS),
+  discovers/reads iOS GATT `0x1805` → `0x2A2B` (`Current Time`, 10-byte local clock), sets system UTC clock
+  (`settimeofday`), updates Settings → Time (`YYYY-MM-DD HH:MM`), and immediately stops advertising + terminates the
+  iPhone BLE link before opening the saved Vgate (`IOS-Vlink`) BLE connection. On subsequent boots with a bonded phone
+  and unverified clock, BRVD waits up to `8 s` (`kPhoneBootWaitMs = 8000`) for iPhone auto-sync and switches immediately
+  to Vgate upon time sync or `8 s` timeout. Observed 2026-12-18 (Linux): `55/55` CTest checks (`46/46` host incl.
+  `G7-R16..R19` + `9/9` LVGL 9.4.0 incl. `UX5_bluetooth` & `UX5_lifecycle`) PASS. Unverified in this VM: `esp32p4`
+  ESP-IDF v6.1.1 cross-compile and physical iPhone + Vgate hardware handoff.
 - Observed 2026-12-16 (Linux, ESP-IDF v6.1.1, esp32p4): both profiles configure and **build** — Graphite
   `brvd.bin` 0x14B040 B (35 % of the 2 MB slot free), Drive Focus 0x14F0D0 B; emulator `render` still passes after the one
   format-cast fix in `view.cpp`. Not observed: boot, display, touch, BLE, timing, free internal heap, LVGL pool use
