@@ -25,6 +25,13 @@ void TripAccumulator::update(const Snapshot& snapshot) noexcept {
     }
     const bool speed_ok = valid(speed);
     summary_.inst_valid = false;
+    const auto& coolant = snapshot.signals[static_cast<std::size_t>(SignalId::Coolant)];
+    if (speed_ok && speed.value > summary_.max_speed_kmh) summary_.max_speed_kmh = speed.value;
+    if (valid(rpm) && rpm.value > summary_.max_rpm) summary_.max_rpm = rpm.value;
+    if (valid(coolant) && (!summary_.has_coolant || coolant.value > summary_.peak_coolant_c)) {
+        summary_.peak_coolant_c = coolant.value;
+        summary_.has_coolant = true;
+    }
 
     if (have_last_ && now > last_) {
         const Millis dt_ms = now - last_ > kMaxIntervalMs ? kMaxIntervalMs : now - last_;

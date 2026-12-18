@@ -26,4 +26,17 @@ void flush();
 StorageState state();
 const char* state_label();
 
+// Journeys history (/logs/journeys.csv): plain text, one record per line (format owned by brvd/journeys.hpp).
+// All calls fail (false / -1) while the storage is not mounted locally, e.g. when a PC owns the USB drive.
+// Appends are flushed and closed on every call. VIN is never part of these records.
+bool journeys_append(const char* data, unsigned length);
+// Calls `callback` for every line (no newline). Returns the number of lines, or -1 when unavailable.
+int journeys_load(void (*callback)(void* context, const char* line), void* context);
+// Replaces the whole file (compaction): written to a temporary file first.
+bool journeys_rewrite(const char* data, unsigned length);
+
+// Manual Health snapshot log (/logs/health.csv): writes header once on a new file, appends one CSV line, flushes and closes.
+// Fails safely (returns false) when storage is unavailable or claimed by a PC over USB Mass Storage. VIN is never written.
+bool health_log_append(const char* header, const char* data, unsigned length);
+
 } // namespace brvd::log

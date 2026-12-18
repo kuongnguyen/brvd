@@ -65,13 +65,61 @@ int main(int argc, char** argv) {
             CHECK(parse_request(text));
         CHECK(parse_request("0902")->mode == 0x09 && parse_request("0902")->pid == 0x02);
         CHECK(request_text(*parse_request("0902")) == "0902");
-        for (auto text : {"", "09", "0901", "0903", "0904", "090A", "03", "04", "07", "0A", "0105 0C", "0102", "01FF",
+        CHECK(parse_request("03") && parse_request("03")->mode == 0x03 && request_text(*parse_request(" 03\r")) == "03");
+        for (auto text : {"", "09", "0901", "0903", "0904", "090A", "0300", "03 00", "0301", "3", "04", "07", "0A", "0105 0C", "0102", "01FF",
                           "010F", "0110", "015E", "ATRV", "ATZ", "AT", "0902\r0902", "090 2", "0902;", "22F500", "2101"})
             CHECK(!parse_request(text));
         FakeClock clock; SimulatedObdTransport transport(clock); transport.connect();
         std::uint64_t id = 999;
-        for (auto text : {"0120", "0140", "0101", "0902"}) CHECK(transport.submit(text, id) == Status::InvalidRequest && id == 999);
+        for (auto text : {"0120", "0140", "0101", "0902", "03"}) CHECK(transport.submit(text, id) == Status::InvalidRequest && id == 999);
         for (auto pid : kAllowedPids) { CHECK(transport.submit(request_text(Request{pid}), id) == Status::Ok); transport.cancel(); }
+    } else if (test == "dtc") {
+        const Request request{0x00, 0x03};
+        Elm327Parser parser; DtcReport report;
+        // Two codes in one CAN frame: P0133, P0301.
+        CHECK(feed(request, "18DAF11006430201330301\r>", parser) == Status::Ok);
+        CHECK(decode_dtcs(parser.frame(), report) && report.reported == 2 && report.count == 2);
+        CHECK(std::string(report.codes[0].data()) == "P0133" && std::string(report.codes[1].data()) == "P0301");
+        // No stored codes: 43 00.
+        CHECK(feed(request, "18DAF110024300\r>", parser) == Status::Ok);
+        CHECK(decode_dtcs(parser.frame(), report) && report.reported == 0 && report.count == 0);
+        // Five codes through ISO-TP first + consecutive frame, all four SAE letters.
+        CHECK(feed(request, "18DAF110100C430501330301\r18DAF110210420C100B234\r>", parser) == Status::Ok);
+        CHECK(decode_dtcs(parser.frame(), report) && report.reported == 5 && report.count == 5);
+        CHECK(std::string(report.codes[2].data()) == "P0420" && std::string(report.codes[3].data()) == "U0100" &&
+              std::string(report.codes[4].data()) == "B3234");
+        // Padding 0000 is announced but not a code.
+        CHECK(feed(request, "18DAF11006430201330000\r>", parser) == Status::Ok);
+        CHECK(decode_dtcs(parser.frame(), report) && report.reported == 2 && report.count == 1);
+        // Echo, SEARCHING and a second ECU: the preferred ECM (18DAF110) wins.
+        CHECK(parser.begin(request, 1, kCan, 0x18DAF110u) == Status::Ok);
+        CHECK(parser.feed(1, "03\rSEARCHING...\r18DAF11E024300\r18DAF11006430201330301\r>") == Status::Ok);
+        CHECK(decode_dtcs(parser.frame(), report) && report.count == 2 && parser.frame().ecu == 0x18DAF110u);
+        // Malformed: count disagrees with the length, wrong service, too many codes, truncated multi-frame.
+        CHECK(feed(request, "18DAF1100443020133\r>", parser) == Status::InvalidResponse);
+        CHECK(feed(request, "18DAF110034101FF\r>", parser) != Status::Ok);
+        CHECK(feed(request, "18DAF1100443110133\r>", parser) == Status::InvalidResponse);
+        CHECK(feed(request, "18DAF110100C430501330301\r>", parser) != Status::Ok);
+        CHECK(feed(request, "NO DATA\r>", parser) == Status::NoData);
+        // Other modes never decode as DTCs.
+        Frame wrong; wrong.mode = 0x41; wrong.pid = 0; CHECK(!decode_dtcs(wrong, report));
+        // Telemetry: valid list, NO DATA clears it, disconnect clears it, ageing marks it stale.
+        Telemetry t = connected();
+        CHECK(feed(request, "18DAF11006430201330301\r>", parser) == Status::Ok);
+        CHECK(t.apply_dtcs(parser.frame(), 1000) == Status::Ok);
+        auto s = t.snapshot(2000);
+        CHECK(s.dtc.validity == Validity::Valid && s.dtc.report.count == 2);
+        CHECK(t.snapshot(1000 + kDtcStaleMs).dtc.validity == Validity::Stale);
+        t.note(0x00, Status::Timeout, 0x03);
+        CHECK(t.snapshot(2000).dtc.validity == Validity::Valid);                  // timeout keeps the last list (ages out)
+        t.note(0x00, Status::NoData, 0x03);
+        s = t.snapshot(3000);
+        CHECK(s.dtc.validity == Validity::Unavailable && s.dtc.status == Status::NoData && s.dtc.report.count == 0);
+        CHECK(t.apply_dtcs(parser.frame(), 4000) == Status::Ok);
+        t.connection(Connection::Disconnected, 5000);
+        s = t.snapshot(5000);
+        CHECK(s.dtc.validity == Validity::Unavailable && s.dtc.report.count == 0);
+        Telemetry off; CHECK(off.apply_dtcs(parser.frame(), 1) == Status::Disconnected);
     } else if (test == "decode") {
         // Idle-scan style literal responses (ECM 18DAF110).
         struct V { std::uint8_t pid; const char* text; double a; double b; std::uint8_t mask; };

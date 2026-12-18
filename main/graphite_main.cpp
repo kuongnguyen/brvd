@@ -13,6 +13,7 @@
 #include "view.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cinttypes>
 #include <new>
 #include "esp_app_desc.h"
@@ -34,7 +35,8 @@ constexpr std::uint32_t kInternal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
 constexpr std::uint32_t kExternal = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
 
 struct Firmware {
-    brvd::display::Board board;
+    explicit Firmware(brvd::display::Board& b) : board(b) {}
+    brvd::display::Board& board;               // must live in internal RAM (CONFIG_LCD_DSI_ISR_CACHE_SAFE)
     brvd::EspClock clock;
     brvd::bluetooth::SimulatedTransport simulated_link;
     brvd::bluetooth::GraphiteBluetoothView bluetooth{
@@ -66,6 +68,22 @@ struct Firmware {
     std::uint8_t brightness{brvd::gfx::View::kDefaultBrightness};
     bool brightness_dirty{};
     std::uint32_t brightness_changed_at{};
+    std::uint8_t sleep_minutes{brvd::gfx::View::kDefaultSleepMinutes};
+    bool sleep_dirty{};
+    std::uint32_t sleep_changed_at{};
+    std::uint32_t last_activity_ms{};
+    bool screen_sleeping{};
+    bool swallow_touch_until_release{};
+    // Journeys (UX5.13): saved-trip history in PSRAM, persisted to /logs/journeys.csv.
+    brvd::JourneyHistory* history{};
+    bool journeys_ready{};                     // history loaded (or storage unavailable at boot is retried)
+    std::uint32_t last_journey_try{}, last_pending_try{}, last_checkpoint{}, trip_id{}, offline_since{};
+    bool offline_timing{};
+    std::array<brvd::TripRecord, 8> pending{};  // records the storage refused (USB PC mode); retried every 5 s
+    std::size_t pending_count{};
+    // Manual Health snapshot log status auto-clear timer.
+    bool health_status_shown{};
+    std::uint32_t health_status_at{};
 };
 
 std::uint32_t ticks() { return static_cast<std::uint32_t>(esp_timer_get_time() / 1000); }
@@ -74,7 +92,38 @@ std::uint32_t ticks() { return static_cast<std::uint32_t>(esp_timer_get_time() /
 constexpr char kAlertNamespace[] = "brvd_ux5";
 constexpr char kAlertKey[] = "alerts";
 constexpr char kBrightnessKey[] = "bright";
+constexpr char kSleepKey[] = "sleep";
 constexpr std::uint32_t kAlertFlushMs = 2000;           // debounce stepper taps so flash is written once per edit session
+
+std::uint8_t load_sleep_minutes() {
+    std::uint8_t value = brvd::gfx::View::kDefaultSleepMinutes;
+    nvs_handle_t handle{};
+    if (nvs_open(kAlertNamespace, NVS_READONLY, &handle) != ESP_OK) return value;
+    std::uint8_t stored{};
+    if (nvs_get_u8(handle, kSleepKey, &stored) == ESP_OK) value = brvd::gfx::View::sanitize_sleep_minutes(stored);
+    nvs_close(handle);
+    return value;
+}
+void save_sleep_minutes(std::uint8_t minutes) {
+    nvs_handle_t handle{};
+    esp_err_t err = nvs_open(kAlertNamespace, NVS_READWRITE, &handle);
+    if (err == ESP_OK) {
+        err = nvs_set_u8(handle, kSleepKey, minutes);
+        if (err == ESP_OK) err = nvs_commit(handle);
+        nvs_close(handle);
+    }
+    if (err == ESP_OK) ESP_LOGI(kTag, "Screen sleep saved minutes=%u", static_cast<unsigned>(minutes));
+    else ESP_LOGW(kTag, "Screen sleep save failed err=0x%x", static_cast<unsigned>(err));
+}
+
+void wake_screen(Firmware& state, std::uint32_t now, const char* reason) {
+    state.last_activity_ms = now;
+    if (!state.screen_sleeping) return;
+    state.screen_sleeping = false;
+    lv_refr_now(state.display);
+    (void)state.board.backlight(state.brightness);
+    ESP_LOGI(kTag, "Screen wake (%s) -> backlight=%u%%", reason, static_cast<unsigned>(state.brightness));
+}
 
 std::uint8_t load_brightness() {
     std::uint8_t value = brvd::gfx::View::kDefaultBrightness;
@@ -155,6 +204,24 @@ void read_touch(lv_indev_t* input, lv_indev_data_t* data) {
     auto* state = static_cast<Firmware*>(lv_indev_get_user_data(input));
     brvd::display::Touch sample;
     ESP_ERROR_CHECK(state->board.read_touch(sample));
+    if (sample.pressed) {
+        const auto now = ticks();
+        if (state->screen_sleeping) {
+            // Wake on touch and swallow this tap until release so no underlying button is triggered blindly.
+            state->swallow_touch_until_release = true;
+            wake_screen(*state, now, "touch");
+        } else {
+            state->last_activity_ms = now;
+        }
+    }
+    if (state->swallow_touch_until_release) {
+        data->state = LV_INDEV_STATE_RELEASED;
+        data->point.x = state->last_touch.x;
+        data->point.y = state->last_touch.y;
+        if (!sample.pressed) state->swallow_touch_until_release = false;
+        state->last_touch.pressed = false;
+        return;
+    }
     data->state = sample.pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
     data->point.x = sample.pressed ? sample.x : state->last_touch.x;
     data->point.y = sample.pressed ? sample.y : state->last_touch.y;
@@ -199,7 +266,7 @@ void render_snapshot(Firmware& state, const brvd::Snapshot& snapshot, bool force
     state.bluetooth.set_badges(state.model.source_badge, state.model.ble_badge, state.model.obd_badge);
     state.wifi.set_badges(state.model.source_badge, state.model.ble_badge, state.model.obd_badge);
     state.update_us = esp_timer_get_time() - state.pending_update;
-    if (force_refresh || lv_screen_active() == state.main_screen) {
+    if (!state.screen_sleeping && (force_refresh || lv_screen_active() == state.main_screen)) {
         const auto refresh_start = esp_timer_get_time();
         lv_refr_now(state.display);
         state.refresh_us = esp_timer_get_time() - refresh_start;
@@ -221,6 +288,7 @@ void overlay_demo(const Firmware& state, brvd::Snapshot& snapshot) {
     snapshot.readiness_since_clear = state.demo->readiness_since_clear;
     snapshot.readiness_this_cycle = state.demo->readiness_this_cycle;
     snapshot.vin = state.demo->vin;
+    snapshot.dtc = state.demo->dtc;
 }
 
 void update_view(Firmware& state) {
@@ -257,6 +325,96 @@ void update_live_view(Firmware& state, std::uint32_t now, bool log_now) {
     }
 }
 
+// ---- Journeys (UX5.13) -------------------------------------------------------------------------------------------
+// One trip = a LIVE session. It ends when the ECU has been offline for kTripGapMs, on the switch to SIMULATED, or
+// never if the history could not be loaded yet (so nothing is saved under a wrong id). Only meaningful trips
+// (>= 0.2 km or >= 60 s engine time) are kept. A checkpoint line is appended every kCheckpointMs so a power cut
+// loses at most 5 minutes; the next boot replaces it by the final line of the same id.
+constexpr std::uint32_t kTripGapMs = 180000, kCheckpointMs = 300000, kJourneyRetryMs = 5000;
+
+bool journey_write(const brvd::TripRecord& record) {
+    char line[brvd::kLineMax];
+    const auto length = brvd::format_record(record, line, sizeof line);
+    return length > 0 && brvd::log::journeys_append(line, static_cast<unsigned>(length));
+}
+void journey_persist(Firmware& state, const brvd::TripRecord& record) {
+    if (journey_write(record)) return;
+    if (state.pending_count == state.pending.size()) {
+        std::copy(state.pending.begin() + 1, state.pending.end(), state.pending.begin());
+        --state.pending_count;
+    }
+    state.pending[state.pending_count++] = record;
+    ESP_LOGW(kTag, "Journey id=%" PRIu32 " queued (storage busy)", record.id);
+}
+bool journeys_load_all(Firmware& state) {
+    struct Context { Firmware* state; unsigned parsed; } context{&state, 0};
+    const int lines = brvd::log::journeys_load([](void* user, const char* line) {
+        auto* ctx = static_cast<Context*>(user);
+        brvd::TripRecord record;
+        if (brvd::parse_record(line, record) && ctx->state->history->upsert(record)) ++ctx->parsed;
+    }, &context);
+    if (lines < 0) return false;
+    state.journeys_ready = true;
+    ESP_LOGI(kTag, "Journeys loaded trips=%zu lines=%d", state.history->size(), lines);
+    if (lines > static_cast<int>(state.history->size()) * 2 + 50) {     // many checkpoint lines: compact the file
+        const std::size_t count = state.history->size();
+        auto* buffer = static_cast<char*>(heap_caps_malloc(count * brvd::kLineMax + 1, kExternal));
+        if (buffer) {
+            std::size_t used = 0;
+            for (std::size_t i = 0; i < count; ++i) used += brvd::format_record(state.history->at(i), buffer + used, brvd::kLineMax);
+            const bool ok = brvd::log::journeys_rewrite(buffer, static_cast<unsigned>(used));
+            ESP_LOGI(kTag, "Journeys compacted trips=%zu ok=%d", count, ok ? 1 : 0);
+            heap_caps_free(buffer);
+        }
+    }
+    state.view->refresh_journeys();
+    return true;
+}
+void journey_end_trip(Firmware& state) {
+    if (state.live_mode) {
+        if (!state.journeys_ready) return;                          // keep accumulating until the history is known
+        const auto id = state.trip_id ? state.trip_id : state.history->next_id();
+        const auto record = brvd::make_record(id, state.trip.summary());
+        if (brvd::record_qualifies(record) && state.history->upsert(record)) {
+            journey_persist(state, record);
+            ESP_LOGI(kTag, "Journey saved id=%" PRIu32 " km=%.1f engine_s=%" PRIu32, record.id,
+                     record.distance_km(), record.engine_s);
+        }
+    }
+    state.trip_id = 0;
+    state.offline_timing = false;
+    state.trip.reset();
+    state.view->refresh_journeys();
+}
+void journey_tick(Firmware& state, std::uint32_t now) {
+    if (!state.journeys_ready) {
+        if (now - state.last_journey_try < kJourneyRetryMs) return;
+        state.last_journey_try = now;
+        if (!journeys_load_all(state)) return;                      // e.g. a PC owns the USB drive: try again later
+    }
+    if (state.pending_count > 0 && now - state.last_pending_try >= kJourneyRetryMs) {
+        state.last_pending_try = now;
+        while (state.pending_count > 0 && journey_write(state.pending[0])) {
+            std::copy(state.pending.begin() + 1, state.pending.begin() + state.pending_count, state.pending.begin());
+            --state.pending_count;
+        }
+    }
+    if (!state.live_mode) return;
+    if (state.poller.ecu_online()) {
+        state.offline_timing = false;
+        if (now - state.last_checkpoint >= kCheckpointMs) {
+            state.last_checkpoint = now;
+            if (!state.trip_id) state.trip_id = state.history->next_id();
+            const auto record = brvd::make_record(state.trip_id, state.trip.summary());
+            if (brvd::record_qualifies(record)) journey_persist(state, record);   // file only; history gets the final record
+        }
+    } else if (!state.offline_timing) {
+        state.offline_timing = true; state.offline_since = now;
+    } else if (now - state.offline_since >= kTripGapMs) {
+        journey_end_trip(state);
+    }
+}
+
 void heartbeat(Firmware& state) {
     lv_mem_monitor_t memory{};
     lv_mem_monitor(&memory);
@@ -282,8 +440,11 @@ extern "C" void app_main() {
     ESP_LOGI(kTag, "800x480 RGB565; Graphite UI + NVS saved-peer auto-reconnect + LIVE OBD extended poller");
     (void)brvd_ble_init_nvs();
     (void)brvd::log::init();
-    auto* state = new (std::nothrow) Firmware;
-    ESP_ERROR_CHECK(state ? ESP_OK : ESP_ERR_NO_MEM);
+    auto* board = new (std::nothrow) brvd::display::Board;   // internal RAM for DSI ISR callback context
+    ESP_ERROR_CHECK(board ? ESP_OK : ESP_ERR_NO_MEM);
+    void* fw_mem = heap_caps_calloc(1, sizeof(Firmware), kExternal);
+    ESP_ERROR_CHECK(fw_mem ? ESP_OK : ESP_ERR_NO_MEM);
+    auto* state = new (fw_mem) Firmware(*board);
     void* frames_mem = heap_caps_calloc(1, sizeof(brvd::ui::Frames), kExternal);
     void* demo_mem = heap_caps_calloc(1, sizeof(brvd::Snapshot), kExternal);
     ESP_ERROR_CHECK((frames_mem && demo_mem) ? ESP_OK : ESP_ERR_NO_MEM);
@@ -304,9 +465,17 @@ extern "C" void app_main() {
     lv_display_set_user_data(state->display, state);
     lv_display_set_flush_cb(state->display, flush);
     state->main_screen = lv_screen_active();
-    state->view = new (std::nothrow) brvd::gfx::View(state->main_screen);
-    ESP_ERROR_CHECK(state->view ? ESP_OK : ESP_ERR_NO_MEM);
+    void* view_mem = heap_caps_calloc(1, sizeof(brvd::gfx::View), kExternal);
+    ESP_ERROR_CHECK(view_mem ? ESP_OK : ESP_ERR_NO_MEM);
+    state->view = new (view_mem) brvd::gfx::View(state->main_screen);
     state->view->set_storage_text(brvd::log::state_label());
+    {
+        void* memory = heap_caps_calloc(1, sizeof(brvd::JourneyHistory), kExternal);
+        ESP_ERROR_CHECK(memory ? ESP_OK : ESP_ERR_NO_MEM);
+        state->history = new (memory) brvd::JourneyHistory;
+        state->view->set_history(state->history);
+        (void)journeys_load_all(*state);
+    }
     state->view->set_alerts(load_alerts());
     state->view->on_alerts_changed([](void* context, const brvd::gfx::AlertConfig&) {
         auto* firmware = static_cast<Firmware*>(context);
@@ -317,9 +486,19 @@ extern "C" void app_main() {
     state->view->on_brightness_changed([](void* context, std::uint8_t percent) {
         auto* firmware = static_cast<Firmware*>(context);
         firmware->brightness = percent;
-        (void)firmware->board.backlight(percent);
+        firmware->last_activity_ms = ticks();
+        if (!firmware->screen_sleeping) (void)firmware->board.backlight(percent);
         firmware->brightness_dirty = true;
         firmware->brightness_changed_at = ticks();
+    }, state);
+    state->sleep_minutes = load_sleep_minutes();
+    state->view->set_sleep_minutes(state->sleep_minutes);
+    state->view->on_sleep_changed([](void* context, std::uint8_t minutes) {
+        auto* firmware = static_cast<Firmware*>(context);
+        firmware->sleep_minutes = minutes;
+        firmware->last_activity_ms = ticks();
+        firmware->sleep_dirty = true;
+        firmware->sleep_changed_at = ticks();
     }, state);
     *state->demo = brvd::desktop::make_scene(brvd::desktop::SceneKind::Normal, false).snapshot;
     select_scenario(*state, 0);
@@ -345,6 +524,25 @@ extern "C" void app_main() {
         auto* firmware = static_cast<Firmware*>(context);
         firmware->wifi.open(firmware->view->theme());
     }, state);
+    state->view->on_health_save([](void* context) {
+        auto* firmware = static_cast<Firmware*>(context);
+        const auto now = ticks();
+        firmware->last_activity_ms = now;
+        char line[brvd::gfx::kHealthLogLineMax];
+        const auto len = brvd::gfx::format_health_log(firmware->model, now / 1000, line, sizeof line);
+        const bool ok = len > 0 && brvd::log::health_log_append(
+            brvd::gfx::kHealthLogHeader, line, static_cast<unsigned>(len));
+        if (ok) {
+            firmware->view->set_health_save_status("SAVED", brvd::gfx::Tone::Accent);
+            ESP_LOGI(kTag, "Health log saved to /logs/health.csv");
+        } else {
+            const char* err = brvd::log::state() == brvd::log::StorageState::UsbMounted ? "USB BUSY" : "NO STORAGE";
+            firmware->view->set_health_save_status(err, brvd::gfx::Tone::Warn);
+            ESP_LOGW(kTag, "Health log save failed (%s)", err);
+        }
+        firmware->health_status_shown = true;
+        firmware->health_status_at = now;
+    }, state);
     auto* input = lv_indev_create();
     ESP_ERROR_CHECK(input ? ESP_OK : ESP_ERR_NO_MEM);
     lv_indev_set_type(input, LV_INDEV_TYPE_POINTER);
@@ -352,7 +550,7 @@ extern "C" void app_main() {
     lv_indev_set_user_data(input, state);
     lv_indev_set_read_cb(input, read_touch);
     state->boot_ms = state->last_step = state->last_live_render = state->last_live_log =
-        state->last_heartbeat = state->last_wifi_sync = ticks();
+        state->last_heartbeat = state->last_wifi_sync = state->last_activity_ms = ticks();
     ESP_LOGI(kTag, "GRAPHITE_READY LVGL=9.4.0 GT911=0x%02x; mode=%s objects=%u heap_I=%zu",
              state->board.touch_address(), state->live_mode ? "LIVE_STANDBY" : "SIMULATED",
              state->view->object_count(), heap_caps_get_free_size(kInternal));
@@ -388,6 +586,7 @@ extern "C" void app_main() {
         const bool poll_changed = state->poller.step(link_ready, elm_info);
 
         if (sim_selected && state->live_mode) {
+            journey_end_trip(*state);          // save the LIVE trip before leaving LIVE mode
             state->live_mode = false;
             state->trip.reset();
             update_view(*state);
@@ -395,6 +594,7 @@ extern "C" void app_main() {
         } else if (link_ready && !state->live_mode) {
             state->live_mode = true;
             state->trip.reset();              // new live session: trip starts from this link
+            state->trip_id = 0;
             update_live_view(*state, now, true);
             state->last_live_render = now;
         }
@@ -411,6 +611,20 @@ extern "C" void app_main() {
             state->last_step = now;
         }
 
+        const bool moving = state->live_mode && state->poller.ecu_online() &&
+                            state->model.speed.current && state->model.speed_kmh > 0.5;
+        if (moving) {
+            if (state->screen_sleeping) wake_screen(*state, now, "vehicle_moving");
+            else state->last_activity_ms = now;
+        } else if (!state->screen_sleeping && state->backlight_ready && state->sleep_minutes > 0) {
+            const std::uint32_t timeout_ms = static_cast<std::uint32_t>(state->sleep_minutes) * 60000u;
+            if (now - state->last_activity_ms >= timeout_ms) {
+                state->screen_sleeping = true;
+                (void)state->board.backlight(0);
+                ESP_LOGI(kTag, "Screen sleep (idle %um)", static_cast<unsigned>(state->sleep_minutes));
+            }
+        }
+
         if (state->alerts_dirty && now - state->alerts_changed_at >= kAlertFlushMs) {
             state->alerts_dirty = false;
             save_alerts(state->view->alerts());
@@ -419,6 +633,15 @@ extern "C" void app_main() {
             state->brightness_dirty = false;
             save_brightness(state->brightness);
         }
+        if (state->sleep_dirty && now - state->sleep_changed_at >= kAlertFlushMs) {
+            state->sleep_dirty = false;
+            save_sleep_minutes(state->sleep_minutes);
+        }
+        if (state->health_status_shown && now - state->health_status_at >= 3000) {
+            state->health_status_shown = false;
+            state->view->set_health_save_status("");
+        }
+        journey_tick(*state, now);
         if (now - state->last_heartbeat >= 5000) {
             state->view->set_storage_text(brvd::log::state_label());
             heartbeat(*state);
