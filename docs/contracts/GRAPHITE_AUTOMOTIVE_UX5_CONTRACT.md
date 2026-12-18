@@ -25,7 +25,7 @@ recorded as ✔; everything else is marked ESTIMATE / UNVERIFIED.
 | accent / line | `#19cbe7` / `#29404e` | `#007c95` / `#c5d4dd` |
 
 Header 48 px, bottom nav 60 px (buttons ≥ 48 px), content 372 px. Drive cockpit: 3 columns 180 | flex | 180.
-Mandatory on every screen: source badges (`SIMULATED`/`BLE OFF`/`OBD MOCK` or `LIVE OBD`/`BLE ON`/`OBD LIVE`).
+Mandatory on every screen: source marker (`SIMULATED` or `LIVE OBD`, left) and compact icon-first status cluster (`BLE`, `Wi-Fi`, `Time` `HH:MM`, right; `Unavailable` whenever state/info is not yet available).
 Avoid glyphs `·`, `×`, `●` unless verified in the font subset.
 
 ## 3. Data layer (implemented)
@@ -58,7 +58,7 @@ Source of truth: `brvd/catalog.hpp` (`components/brvd_obd/catalog.cpp`).
 | My Vehicle | photo, profile, VIN (once), live rows, odometer = NOT AVAILABLE | channels, `0902` |
 | Journeys | live trip + up to 500 saved trips (numbered, not dated: time unverified), 7-slot km chart, selected-trip details | derived (`TripRecord`), `/logs/journeys.csv` |
 | Health | 3 tabs: CODES (MIL, DTC count, read-only Mode 03 stored DTC list), READY (0101/0141 table + summary), ENGINE (warm-ups, distance since clear, distance MIL on, fuel system, STFT/LTFT) | `03`, `0101 0141 0121 0130 0131 0103 0106 0107` |
-| Settings | theme (real), Bluetooth manager (moved here), Wi-Fi etc. locked NOT IMPLEMENTED; Time: Unverified, Storage: Not connected | — |
+| Settings | theme (real), brightness, screen sleep, Bluetooth manager (+ iPhone CTS time sync), Wi-Fi STA manager + SNTP time (`Unverified` until synced), storage state | NVS, `brvd_ble`, `brvd_wifi`, `brvd_log` |
 
 States per widget: normal, disconnected, stale, timeout, unsupported (`NOT SUPPORTED`), empty.
 
@@ -210,6 +210,38 @@ no fuel level, range or price. Implemented in `brvd/derived.hpp`.
   48 px button, recolouring dynamically with `st_icon_muted_` / `st_icon_accent_` across Dark/Light themes and active page.
   Card and page headlines across all 5 screens (`Drive`, `My Vehicle`, `Journeys`, `Health`, `Settings`) show matching
   16×16 icons.
+- Wi-Fi Station manager & SNTP time sync (UX5.16, `firmware/brvd_wifi/`, `main/wifi_graphite_view.{hpp,cpp}`): adds
+  Wi-Fi STA connectivity over the ESP32-C6 co-processor (`esp_wifi_remote` / `esp_hosted` SDIO, `WIFI_PS_MIN_MODEM`
+  preserved for 2.4 GHz BLE OBD coexistence; OBD-II remains strictly on Vgate BLE, never Wi-Fi ELM327). Reached via
+  Settings → Wi-Fi → `OPEN`: `ON`/`OFF` radio switch, paged AP scan (hidden SSIDs filtered, multi-BSSID deduplicated by
+  strongest RSSI), 4-layer ASCII virtual keyboard (`0x20–0x7E`, 8–63 chars WPA/WPA2/WPA3 PSK; 802.1X marked
+  unsupported), NVS persistence (`brvd_wifi`/`creds` + `enabled`, saved only after successful connection; passwords
+  never logged to serial or flash), calm auto-reconnect (`5 s` initial, `15 s` steady), and SNTP sync (`pool.ntp.org`,
+  UTC+7 `YYYY-MM-DD HH:MM`) updating Settings → Time (`Unverified` → `Syncing NTP...` → verified timestamp).
+  `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y` routes dynamic Wi-Fi/lwIP buffers to external PSRAM first. Observed
+  2026-12-17 (Linux): host CTest (`ux5_wifi_manager` incl. production `wifi_manager.cpp` + NVS/privacy checks)
+  and LVGL 9.4.0 emulator CTest (`UX5_wifi`) PASS; hardware-verified by owner on 2026-12-18 (`heap_I = 144,152 B`,
+  `min_I = 141,560 B`, STA IP + `SNTP_SYNC PASS`).
+- BLE iPhone Current Time Service boot sync & Vgate handoff (UX5.17, `firmware/brvd_ble/`, `main/bluetooth_graphite_view.{hpp,cpp}`):
+  enables NimBLE Peripheral + Broadcaster + NVS bond persistence (`CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y`,
+  `CONFIG_BT_NIMBLE_ROLE_BROADCASTER=y`, `CONFIG_BT_NIMBLE_NVS_PERSIST=y`) alongside Central Vgate OBD-II with zero
+  concurrent BLE links during driving. Reached via Settings → Bluetooth manager → `OPEN` (`PAIR PHONE` / `SYNC PHONE` /
+  `STOP PAIR` + `UNPAIR PHONE`): advertises `"BRVD"` (`0x1811` + `0x1805` CTS solicitation + `ANCS` solicitation for iOS
+  Settings visibility and background auto-reconnect), bonds via SMP Just Works (`ENC` + `ID`/IRK keys persisted in NVS),
+  discovers/reads iOS GATT `0x1805` → `0x2A2B` (`Current Time`, 10-byte local clock), sets system UTC clock
+  (`settimeofday`), updates Settings → Time (`YYYY-MM-DD HH:MM`), and immediately stops advertising + terminates the
+  iPhone BLE link before opening the saved Vgate (`IOS-Vlink`) BLE connection. On subsequent boots with a bonded phone
+  and unverified clock, BRVD waits up to `8 s` (`kPhoneBootWaitMs = 8000`) for iPhone auto-sync and switches immediately
+  to Vgate upon time sync or `8 s` timeout. Observed 2026-12-18 (Linux): `G7-R16..R19` + `UX5_bluetooth` PASS;
+  `esp32p4` cross-compile and physical iPhone + Vgate hardware handoff unverified in VM.
+- Shared icon-first top status bar (UX5.18, `ui/graphite/status_bar.{hpp,cpp}`, `ui/graphite/assets/status_icons.c`):
+  unifies the 48 px header across all 5 main pages, `GraphiteBluetoothView`, and `GraphiteWifiView`. Left retains
+  `BRVD` • `HONDA BR-V` + `SIMULATED` / `LIVE OBD` source marker; right dynamically packs 5 anti-aliased `18×18`
+  `LV_COLOR_FORMAT_A8` vector icons (`brvd_icon_{ble,ble_off,wifi,wifi_off,clock}`, `1.6 KB` flash, `0 B` RAM) for
+  **BLE**, **Wi-Fi**, and **Time**: active/off BLE & Wi-Fi collapse to icon-only, transitional states add short tags
+  (`PHONE` / `...`), synced time renders clock icon + `HH:MM`, and any item whose state/info is not yet available
+  renders its muted icon + `Unavailable`. Observed 2026-12-18 (Linux): `UX5_badges` Dark/Light icon + `Unavailable`/`HH:MM`
+  assertions + bounds/non-overlap across all views PASS; `esp32p4` build unverified in VM.
 - Observed 2026-12-16 (Linux, ESP-IDF v6.1.1, esp32p4): both profiles configure and **build** — Graphite
   `brvd.bin` 0x14B040 B (35 % of the 2 MB slot free), Drive Focus 0x14F0D0 B; emulator `render` still passes after the one
   format-cast fix in `view.cpp`. Not observed: boot, display, touch, BLE, timing, free internal heap, LVGL pool use

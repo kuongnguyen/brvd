@@ -126,14 +126,8 @@ void GraphiteBluetoothView::mount(lv_obj_t* home) {
     lv_obj_add_style(screen_, &st_bg_, 0);
     lv_obj_remove_flag(screen_, LV_OBJ_FLAG_SCROLLABLE);
 
-    // Header: identical geometry to the Graphite main view (48 px, badges mandatory on every screen).
-    box(screen_, 0, 47, 800, 1, &st_line_);
-    text(screen_, "BRVD", &brvd_bold_16, &st_txt_, 16, 14, 52, 20);
-    box(screen_, 68, 20, 8, 8, &st_dot_);
-    text(screen_, "HONDA BR-V", &brvd_bold_14, &st_muted_, 92, 16, 130, 18);
-    source_badge_ = text(screen_, "SIMULATED", &brvd_bold_14, &st_accent_, 400, 16, 140, 18, LV_TEXT_ALIGN_RIGHT);
-    ble_badge_ = text(screen_, "BLE OFF", &brvd_bold_14, &st_muted_, 552, 16, 100, 18, LV_TEXT_ALIGN_RIGHT);
-    obd_badge_ = text(screen_, "OBD MOCK", &brvd_bold_14, &st_muted_, 664, 16, 120, 18, LV_TEXT_ALIGN_RIGHT);
+    // Header: shared 48 px icon-first status bar (BLE, Wi-Fi, Time).
+    header_.build(screen_, theme_);
 
     content_ = lv_obj_create(screen_);
     lv_obj_remove_style_all(content_);
@@ -142,8 +136,12 @@ void GraphiteBluetoothView::mount(lv_obj_t* home) {
     lv_obj_remove_flag(content_, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(content_, LV_OBJ_FLAG_CLICKABLE);
 
-    // Title row with the LIVE / SIM segmented source selector (same geometry as the Settings theme selector).
-    text(content_, "Bluetooth", &brvd_bold_22, &st_txt_, 16, 6, 300, 26);
+    // Title row with Phone Time status, Unpair Phone, and LIVE / SIM segmented source selector.
+    text(content_, "Bluetooth", &brvd_bold_22, &st_txt_, 16, 6, 146, 26);
+    phone_status_ = text(content_, "", &brvd_bold_14, &st_muted_, 168, 13, 266, 18, LV_TEXT_ALIGN_RIGHT);
+    forget_phone_button_ = button(content_, 442, 4, 142, 36, "UNPAIR PHONE", &brvd_bold_14);
+    show(phone_status_, false);
+    show(forget_phone_button_, false);
     live_button_ = button(content_, 594, 4, 84, 36, "LIVE", &brvd_bold_14);
     sim_button_ = button(content_, 686, 4, 84, 36, "SIM", &brvd_bold_14);
     lv_obj_add_style(live_button_, &st_primary_, LV_STATE_CHECKED);
@@ -185,12 +183,34 @@ void GraphiteBluetoothView::mount(lv_obj_t* home) {
 
     // Bottom bar (60 px, buttons >= 48 px like the main navigation).
     box(screen_, 0, 420, 800, 1, &st_line_);
-    back_button_ = button(screen_, 16, 426, 147, 48, "BACK", &brvd_bold_16);
+    back_button_ = button(screen_, 16, 426, 140, 48, "BACK", &brvd_bold_16);
+    phone_button_ = button(screen_, 166, 426, 200, 48, "PAIR PHONE", &brvd_bold_16);
+    show(phone_button_, false);
     forget_button_ = button(screen_, 376, 426, 198, 48, "FORGET SAVED", &brvd_bold_16);
     show(forget_button_, false);
     action_button_ = button(screen_, 584, 426, 200, 48, "CONNECT", &brvd_bold_16, true);
 
     apply_palette();
+}
+
+PhoneTimeStatus GraphiteBluetoothView::read_phone_time() const {
+    return phone_time_.read ? phone_time_.read() : PhoneTimeStatus{};
+}
+
+void GraphiteBluetoothView::sync_phone_handoff(std::uint32_t now) {
+    if (phone_time_.tick) {
+        phone_time_.tick(now);
+    }
+    const auto ps = read_phone_time();
+    if (phone_was_active_ && !ps.active) {
+        phone_was_active_ = false;
+        if (resume_vgate_after_phone_ && !manager.simulated() && manager.has_saved_peer()) {
+            resume_vgate_after_phone_ = false;
+            manager.resume_saved_reconnect(now);
+        }
+    } else if (ps.active) {
+        phone_was_active_ = true;
+    }
 }
 
 void GraphiteBluetoothView::apply_palette() {
@@ -214,6 +234,7 @@ void GraphiteBluetoothView::apply_palette() {
     for (auto* style : {&st_bg_, &st_card_, &st_line_, &st_txt_, &st_muted_, &st_accent_, &st_button_, &st_pressed_,
                         &st_checked_, &st_primary_, &st_disabled_, &st_dot_})
         lv_obj_report_style_change(style);
+    header_.set_theme(theme_);
 }
 
 void GraphiteBluetoothView::set_theme(gfx::Theme theme) {
@@ -224,11 +245,23 @@ void GraphiteBluetoothView::set_theme(gfx::Theme theme) {
     }
 }
 
-void GraphiteBluetoothView::set_badges(const char* source, const char* ble, const char* obd) {
+void GraphiteBluetoothView::set_header_status(const gfx::HeaderStatus& status) {
     if (!screen_) return;
-    caption(source_badge_, source);
-    caption(ble_badge_, ble);
-    caption(obd_badge_, obd);
+    header_.update(status);
+}
+
+void GraphiteBluetoothView::set_badges(const char* source, const char* ble, const char*) {
+    if (!screen_) return;
+    auto hs = header_.status();
+    hs.source = source ? source : "SIMULATED";
+    if (ble && std::strcmp(ble, "BLE ON") == 0) {
+        hs.ble = gfx::LinkIndicator::Connected;
+    } else if (source && std::strcmp(source, "LIVE OBD") == 0) {
+        hs.ble = gfx::LinkIndicator::Off;
+    } else {
+        hs.ble = gfx::LinkIndicator::Unavailable;
+    }
+    header_.update(hs);
 }
 
 void GraphiteBluetoothView::clicked(lv_event_t* event) {
@@ -239,16 +272,45 @@ void GraphiteBluetoothView::clicked(lv_event_t* event) {
 void GraphiteBluetoothView::open(gfx::Theme theme) {
     theme_ = theme;
     apply_palette();
-    manager.tick(lv_tick_get());
+    const auto now = lv_tick_get();
+    sync_phone_handoff(now);
+    if (!read_phone_time().active) {
+        manager.tick(now);
+    }
     lv_screen_load(screen_);
     render();
 }
 
 void GraphiteBluetoothView::handle(lv_obj_t* target) {
     const auto now = lv_tick_get();
-    manager.tick(now);
+    sync_phone_handoff(now);
+    if (!read_phone_time().active) {
+        manager.tick(now);
+    }
     if (target == back_button_) { lv_screen_load(home_); return; }
-    if (target == live_button_) { if (manager.simulated()) { manager.switch_source(); first_ = 0; } }
+    if (target == phone_button_ && !manager.simulated() && phone_time_.start) {
+        const auto ps = read_phone_time();
+        if (ps.active) {
+            if (phone_time_.stop) phone_time_.stop();
+            sync_phone_handoff(now);
+            if (!read_phone_time().active) manager.tick(now);
+        } else {
+            resume_vgate_after_phone_ = manager.has_saved_peer();
+            if (manager.busy() || manager.auto_reconnect_active()) {
+                manager.disconnect();
+            }
+            if (phone_time_.start(true)) {
+                phone_was_active_ = true;
+            } else if (resume_vgate_after_phone_) {
+                resume_vgate_after_phone_ = false;
+                manager.resume_saved_reconnect(now);
+                manager.tick(now);
+            }
+        }
+    } else if (target == forget_phone_button_ && !manager.simulated() && phone_time_.forget) {
+        phone_time_.forget();
+        sync_phone_handoff(now);
+    } else if (target == live_button_) { if (manager.simulated()) { manager.switch_source(); first_ = 0; } }
     else if (target == sim_button_) { if (!manager.simulated()) { manager.switch_source(); first_ = 0; } }
     else if (target == scan_button_) { manager.scan(now); first_ = 0; }
     else if (target == previous_button_ && first_ >= page_size) first_ -= page_size;
@@ -268,7 +330,10 @@ void GraphiteBluetoothView::handle(lv_obj_t* target) {
 void GraphiteBluetoothView::update(std::uint32_t now) {
     if (now - last_ < 100) return;
     last_ = now;
-    manager.tick(now);
+    sync_phone_handoff(now);
+    if (!read_phone_time().active) {
+        manager.tick(now);
+    }
     if (screen_ && lv_screen_active() == screen_) render();
 }
 
@@ -278,19 +343,63 @@ void GraphiteBluetoothView::render() {
     if (first_ && first_ >= shown_.count) { first_ = 0; shown_ = manager.page(0); }
     char line[224];
 
-    std::snprintf(line, sizeof(line), "%s  |  %s  |  %u devices",
-                  manager.simulated() ? "Simulated discovery" : "Live BLE discovery",
-                  radio_text(shown_.radio), shown_.count);
+    const bool sim = manager.simulated();
+    const auto ps = read_phone_time();
+    const bool phone_supported = !sim && phone_time_.start != nullptr;
+    const bool phone_busy = phone_supported && ps.active;
+
+    show(phone_status_, phone_supported);
+    show(phone_button_, phone_supported);
+    show(forget_phone_button_, phone_supported && phone_time_.forget != nullptr && ps.bonded && !ps.active);
+
+    if (phone_supported) {
+        unsigned phone_color = c.muted;
+        if (ps.active) {
+            phone_color = c.warn;
+            if (ps.state == PhoneSync::ReadingTime) {
+                std::snprintf(line, sizeof(line), "iPhone: Reading time...");
+            } else if (ps.state == PhoneSync::WaitingBoot) {
+                std::snprintf(line, sizeof(line), "iPhone boot sync (%us)", ps.remaining_sec);
+            } else {
+                std::snprintf(line, sizeof(line), "iOS BT -> BRVD (%us)", ps.remaining_sec);
+            }
+        } else if (ps.time_synced && ps.time_text[0] && ps.bonded) {
+            phone_color = c.accent;
+            std::snprintf(line, sizeof(line), "iPhone: %s", ps.time_text);
+        } else if (ps.state == PhoneSync::Failed) {
+            phone_color = c.danger;
+            std::snprintf(line, sizeof(line), "iPhone: Sync failed");
+        } else if (ps.bonded) {
+            std::snprintf(line, sizeof(line), "iPhone: Paired");
+        } else {
+            std::snprintf(line, sizeof(line), "iPhone: Not paired");
+        }
+        caption(phone_status_, line);
+        lv_obj_set_style_text_color(phone_status_, color(phone_color), 0);
+
+        const char* phone_cmd = ps.active ? "STOP PAIR" : (ps.bonded ? "SYNC PHONE" : "PAIR PHONE");
+        caption(lv_obj_get_child(phone_button_, 0), phone_cmd);
+        const bool can_phone = shown_.radio != Radio::Unavailable && (ps.active || shown_.radio != Radio::Starting);
+        enable(phone_button_, can_phone);
+    }
+
+    if (phone_busy) {
+        std::snprintf(line, sizeof(line), "iPhone BLE time sync  |  Advertising BRVD  |  %us", ps.remaining_sec);
+    } else {
+        std::snprintf(line, sizeof(line), "%s  |  %s  |  %u devices",
+                      sim ? "Simulated discovery" : "Live BLE discovery",
+                      radio_text(shown_.radio), shown_.count);
+    }
     caption(status_, line);
 
-    const bool sim = manager.simulated();
     lv_obj_set_state(live_button_, LV_STATE_CHECKED, !sim);
     lv_obj_set_state(sim_button_, LV_STATE_CHECKED, sim);
     lv_obj_set_style_text_color(lv_obj_get_child(live_button_, 0), color(sim ? c.muted : c.bg), 0);
     lv_obj_set_style_text_color(lv_obj_get_child(sim_button_, 0), color(sim ? c.bg : c.muted), 0);
-    enable(live_button_, !manager.busy());
-    enable(sim_button_, !manager.busy());
-    enable(scan_button_, !manager.busy() && (shown_.radio == Radio::Ready || shown_.radio == Radio::ScanFailed));
+    enable(live_button_, !manager.busy() && !phone_busy);
+    enable(sim_button_, !manager.busy() && !phone_busy);
+    enable(scan_button_, !manager.busy() && !phone_busy &&
+                         (shown_.radio == Radio::Ready || shown_.radio == Radio::ScanFailed));
 
     for (unsigned i = 0; i < page_size; ++i) {
         auto& row = shown_.rows[i];
@@ -306,10 +415,10 @@ void GraphiteBluetoothView::render() {
         caption(widget.type, row.address_type ? "random" : "public");
         std::snprintf(line, sizeof(line), "%d dBm", row.rssi);
         caption(widget.rssi, line);
-        enable(widget.button, !manager.busy() && shown_.radio == Radio::Ready);
+        enable(widget.button, !manager.busy() && !phone_busy && shown_.radio == Radio::Ready);
     }
     show(empty_, shown_.count == 0);
-    caption(empty_, empty_text(shown_.radio));
+    caption(empty_, phone_busy ? "Waiting for iPhone Current Time Service (0x1805)..." : empty_text(shown_.radio));
 
     enable(previous_button_, first_ > 0);
     enable(next_button_, first_ + page_size < shown_.count);
@@ -321,31 +430,49 @@ void GraphiteBluetoothView::render() {
     }
     caption(range_, line);
 
-    const bool show_saved = !manager.simulated() && manager.has_saved_peer();
+    const bool show_saved = !sim && manager.has_saved_peer();
     show(saved_, show_saved);
     show(forget_button_, show_saved);
+    enable(forget_button_, !phone_busy);
     if (show_saved) {
         const auto& saved = manager.saved();
         std::snprintf(line, sizeof(line), "Saved: %s", saved.name[0] ? saved.name : saved.address);
         caption(saved_, line);
     }
 
+    if (phone_busy) {
+        const char* phase_text = ps.state == PhoneSync::ReadingTime
+            ? "Reading Current Time (0x2A2B)..."
+            : (ps.state == PhoneSync::WaitingBoot ? "Waiting for paired iPhone..." : "Advertising BRVD for iPhone...");
+        std::snprintf(line, sizeof(line), "iPhone CTS: %s", phase_text);
+        caption(link_, line);
+        lv_obj_set_style_text_color(link_, color(c.warn), 0);
+        caption(peer_, "Peripheral: BRVD");
+        caption(detail_, ps.detail);
+        lv_obj_set_style_text_color(detail_, color(c.muted), 0);
+    } else {
+        const auto state = manager.state();
+        std::snprintf(line, sizeof(line), "%s: %s", manager.active_link_simulated() ? "Simulated link" : "BLE GATT link",
+                      link_text(state));
+        caption(link_, line);
+        unsigned link_color = c.text;
+        if (state == Link::Connected) link_color = c.accent;
+        else if (state == Link::Connecting || state == Link::Pairing) link_color = c.warn;
+        else if (state == Link::Failed || state == Link::TimedOut) link_color = c.danger;
+        lv_obj_set_style_text_color(link_, color(link_color), 0);
+
+        caption(peer_, manager.peer().address[0] ? manager.peer().address : "Select a device");
+        char detail[96]{};
+        manager.link_detail(detail, sizeof(detail));
+        if (!detail[0] && phone_supported && ps.detail[0]) {
+            std::snprintf(detail, sizeof(detail), "%s", ps.detail);
+        }
+        caption(detail_, detail);
+        const bool err = state == Link::Failed || state == Link::TimedOut;
+        lv_obj_set_style_text_color(detail_, color(err ? c.danger : c.muted), 0);
+    }
+
     const auto state = manager.state();
-    std::snprintf(line, sizeof(line), "%s: %s", manager.active_link_simulated() ? "Simulated link" : "BLE GATT link",
-                  link_text(state));
-    caption(link_, line);
-    unsigned link_color = c.text;
-    if (state == Link::Connected) link_color = c.accent;
-    else if (state == Link::Connecting || state == Link::Pairing) link_color = c.warn;
-    else if (state == Link::Failed || state == Link::TimedOut) link_color = c.danger;
-    lv_obj_set_style_text_color(link_, color(link_color), 0);
-
-    caption(peer_, manager.peer().address[0] ? manager.peer().address : "Select a device");
-    char detail[96]{};
-    manager.link_detail(detail, sizeof(detail));
-    caption(detail_, detail);
-    lv_obj_set_style_text_color(detail_, color((state == Link::Failed || state == Link::TimedOut) ? c.danger : c.muted), 0);
-
     const char* command = "CONNECT";
     switch (state) {
     case Link::Pairing: command = "CONFIRM PAIRING"; break;
@@ -355,6 +482,6 @@ void GraphiteBluetoothView::render() {
     default: break;
     }
     caption(lv_obj_get_child(action_button_, 0), command);
-    enable(action_button_, manager.peer().address[0] && (shown_.radio == Radio::Ready || manager.busy()));
+    enable(action_button_, !phone_busy && manager.peer().address[0] && (shown_.radio == Radio::Ready || manager.busy()));
 }
 }

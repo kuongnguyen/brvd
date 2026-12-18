@@ -65,6 +65,34 @@ protected:
     ~PeerStore() = default;
 };
 
+enum class PhoneSync {
+    Idle,
+    WaitingBoot,
+    Pairing,
+    ReadingTime,
+    Synced,
+    TimedOut,
+    Failed
+};
+
+struct PhoneTimeStatus {
+    PhoneSync state{PhoneSync::Idle};
+    bool active{false};
+    bool bonded{false};
+    bool time_synced{false};
+    unsigned remaining_sec{0};
+    char time_text[24]{};
+    char detail[64]{};
+};
+
+struct PhoneTimeControl {
+    PhoneTimeStatus (*read)(){};
+    bool (*start)(bool manual_pairing){};
+    void (*stop)(){};
+    void (*forget)(){};
+    void (*tick)(std::uint32_t now_ms){};
+};
+
 class Manager {
 public:
     Manager(Discovery discovery, ConnectionTransport& connection, PeerStore* store = nullptr)
@@ -82,6 +110,7 @@ public:
     void select(const Device& device);
     void connect(std::uint32_t now);
     void disconnect();
+    void resume_saved_reconnect(std::uint32_t now);
     void forget_saved();
     void pair();
     void tick(std::uint32_t now);

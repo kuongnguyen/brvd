@@ -6,6 +6,8 @@
 #include "display_board.hpp"
 #include "live_poller.hpp"
 #include "vgate_logger.hpp"
+#include "wifi_graphite_view.hpp"
+#include "wifi_manager.hpp"
 #include "../ui/drive_focus/scenario_frames.hpp"   // simulator scenario recorder (header only)
 #include "../desktop/graphite_scene.hpp"          // synthetic fixtures (SAMPLE VIN) for SIMULATED mode only
 #include "view.hpp"
@@ -38,19 +40,22 @@ struct Firmware {
     brvd::EspClock clock;
     brvd::bluetooth::SimulatedTransport simulated_link;
     brvd::bluetooth::GraphiteBluetoothView bluetooth{
-        brvd_ble_discovery(), brvd_ble_gatt_transport(), simulated_link, &brvd_ble_peer_store()};
+        brvd_ble_discovery(), brvd_ble_gatt_transport(), simulated_link,
+        &brvd_ble_peer_store(), brvd_ble_phone_time_control()};
+    brvd::wifi::GraphiteWifiView wifi{
+        brvd_wifi_discovery(), brvd_wifi_station_transport(), &brvd_wifi_credential_store()};
     brvd::bluetooth::LivePoller poller{clock, brvd_ble_obd_transport()};
     brvd::TripAccumulator trip;
     brvd::gfx::Model model;
-    brvd::ui::Frames frames;
+    brvd::ui::Frames* frames{};                // 115.7 KB simulated frames placed in PSRAM to preserve internal DMA SRAM
     brvd::ScenarioResult result;
-    brvd::Snapshot demo;                       // synthetic extended channels, overlaid only in SIMULATED mode
+    brvd::Snapshot* demo{};                    // 1.8 KB synthetic fixture placed in PSRAM (SIMULATED mode only)
     brvd::gfx::View* view{};
     lv_obj_t* main_screen{};
     lv_display_t* display{};
     void* pixels{};
     std::size_t scenario{}, index{};
-    std::uint32_t last_step{}, last_live_render{}, last_live_log{}, last_heartbeat{};
+    std::uint32_t boot_ms{}, last_step{}, last_live_render{}, last_live_log{}, last_heartbeat{}, last_wifi_sync{};
     std::uint32_t updates{}, unchanged{}, presses{}, releases{};
     brvd::display::Touch last_touch{};
     std::int64_t pending_update{}, present_us{}, max_present_us{}, data_to_present_us{}, max_latency_us{};
@@ -58,6 +63,7 @@ struct Firmware {
     std::uint32_t dirty_pixels{};
     bool backlight_ready{};
     bool live_mode{};
+    bool wifi_started{};
     bool alerts_dirty{};                       // alert settings changed; flushed to NVS after a quiet period
     std::uint32_t alerts_changed_at{};
     std::uint8_t brightness{brvd::gfx::View::kDefaultBrightness};
@@ -233,13 +239,87 @@ void read_touch(lv_indev_t* input, lv_indev_data_t* data) {
 }
 
 void select_scenario(Firmware& state, std::size_t selected) {
-    ESP_ERROR_CHECK(brvd::ui::collect_scenario(selected, state.frames, state.result) ? ESP_OK : ESP_ERR_INVALID_STATE);
+    ESP_ERROR_CHECK(brvd::ui::collect_scenario(selected, *state.frames, state.result) ? ESP_OK : ESP_ERR_INVALID_STATE);
     state.scenario = selected;
     state.index = 0;
     state.trip.reset();                       // simulated clock restarts with each scenario
     ESP_LOGI(kTag, "Scenario %.*s verified signature=%" PRIu64 " frames=%zu checks=%u source=SIMULATED",
              static_cast<int>(brvd::kScenarioIds[selected].size()), brvd::kScenarioIds[selected].data(),
-             state.result.signature, state.frames.count, state.result.checks);
+             state.result.signature, state.frames->count, state.result.checks);
+}
+
+void sync_header_status(Firmware& state) {
+    brvd::gfx::HeaderStatus hs{};
+    hs.source = state.model.source_badge;
+    hs.source_tone = state.model.live
+        ? (state.model.connected ? brvd::gfx::Tone::Accent : brvd::gfx::Tone::Muted)
+        : brvd::gfx::Tone::Accent;
+
+    const auto phone_ts = brvd_ble_phone_time_status();
+    if (state.bluetooth.simulated_mode()) {
+        hs.ble = brvd::gfx::LinkIndicator::Unavailable;
+    } else if (phone_ts.active) {
+        hs.ble = brvd::gfx::LinkIndicator::PhoneSync;
+    } else {
+        const auto ble_radio = brvd_ble_discovery().read(0).radio;
+        const auto ble_link = state.bluetooth.device_manager().state();
+        if (ble_radio == brvd::bluetooth::Radio::Starting || ble_radio == brvd::bluetooth::Radio::Unavailable) {
+            hs.ble = brvd::gfx::LinkIndicator::Unavailable;
+        } else if (ble_link == brvd::bluetooth::Link::Connected || brvd_ble_obd_transport().connected()) {
+            hs.ble = brvd::gfx::LinkIndicator::Connected;
+        } else if (ble_link == brvd::bluetooth::Link::Connecting || ble_link == brvd::bluetooth::Link::Pairing) {
+            hs.ble = brvd::gfx::LinkIndicator::Connecting;
+        } else {
+            hs.ble = brvd::gfx::LinkIndicator::Off;
+        }
+    }
+
+    if (!state.wifi_started) {
+        hs.wifi = brvd::gfx::LinkIndicator::Unavailable;
+    } else {
+        const auto wifi_radio = state.wifi.manager().page(0).radio;
+        const auto wifi_link = state.wifi.manager().state();
+        if (wifi_radio == brvd::wifi::Radio::Starting || wifi_radio == brvd::wifi::Radio::Unavailable) {
+            hs.wifi = brvd::gfx::LinkIndicator::Unavailable;
+        } else if (!state.wifi.manager().enabled()) {
+            hs.wifi = brvd::gfx::LinkIndicator::Off;
+        } else if (wifi_link == brvd::wifi::Link::Connected) {
+            hs.wifi = brvd::gfx::LinkIndicator::Connected;
+        } else if (wifi_link == brvd::wifi::Link::Connecting || wifi_radio == brvd::wifi::Radio::Scanning) {
+            hs.wifi = brvd::gfx::LinkIndicator::Connecting;
+        } else {
+            hs.wifi = brvd::gfx::LinkIndicator::Off;
+        }
+    }
+
+    char wifi_time[32]{};
+    state.wifi.settings_time_label(wifi_time, sizeof(wifi_time));
+    if (phone_ts.time_synced && brvd::gfx::extract_hm(phone_ts.time_text, hs.time_hm)) {
+        hs.time_valid = true;
+    } else if (brvd::gfx::extract_hm(wifi_time, hs.time_hm)) {
+        hs.time_valid = true;
+    }
+
+    state.view->set_header_status(hs);
+    state.bluetooth.set_header_status(hs);
+    state.wifi.set_header_status(hs);
+}
+
+void sync_wifi_settings(Firmware& state) {
+    char wifi_label[32]{};
+    char time_label[32]{};
+    state.wifi.settings_wifi_label(wifi_label, sizeof(wifi_label));
+    state.wifi.settings_time_label(time_label, sizeof(time_label));
+    const auto phone_ts = brvd_ble_phone_time_status();
+    if (phone_ts.time_synced && phone_ts.time_text[0]) {
+        std::snprintf(time_label, sizeof(time_label), "%s", phone_ts.time_text);
+    } else if (phone_ts.active) {
+        std::snprintf(time_label, sizeof(time_label), "%s",
+                      phone_ts.state == brvd::bluetooth::PhoneSync::Pairing ? "Pairing phone..." : "Phone sync...");
+    }
+    state.view->set_wifi_status(wifi_label, state.wifi.connected());
+    state.view->set_time_text(time_label);
+    sync_header_status(state);
 }
 
 void render_snapshot(Firmware& state, const brvd::Snapshot& snapshot, bool force_refresh) {
@@ -249,7 +329,7 @@ void render_snapshot(Firmware& state, const brvd::Snapshot& snapshot, bool force
     state.trip.update(snapshot);
     state.model = brvd::gfx::present(snapshot, state.trip.summary());
     state.view->update(state.model);
-    state.bluetooth.set_badges(state.model.source_badge, state.model.ble_badge, state.model.obd_badge);
+    sync_header_status(state);
     state.update_us = esp_timer_get_time() - state.pending_update;
     if (!state.screen_sleeping && (force_refresh || lv_screen_active() == state.main_screen)) {
         const auto refresh_start = esp_timer_get_time();
@@ -267,17 +347,17 @@ void render_snapshot(Firmware& state, const brvd::Snapshot& snapshot, bool force
 void overlay_demo(const Firmware& state, brvd::Snapshot& snapshot) {
     for (std::size_t i = 0; i < brvd::kChannelCount; ++i)
         if (brvd::channel_info(static_cast<brvd::Ch>(i)).tier != brvd::Tier::Core)
-            snapshot.channels[i] = state.demo.channels[i];
-    snapshot.support = state.demo.support;
-    snapshot.support_validity = state.demo.support_validity;
-    snapshot.readiness_since_clear = state.demo.readiness_since_clear;
-    snapshot.readiness_this_cycle = state.demo.readiness_this_cycle;
-    snapshot.vin = state.demo.vin;
-    snapshot.dtc = state.demo.dtc;
+            snapshot.channels[i] = state.demo->channels[i];
+    snapshot.support = state.demo->support;
+    snapshot.support_validity = state.demo->support_validity;
+    snapshot.readiness_since_clear = state.demo->readiness_since_clear;
+    snapshot.readiness_this_cycle = state.demo->readiness_this_cycle;
+    snapshot.vin = state.demo->vin;
+    snapshot.dtc = state.demo->dtc;
 }
 
 void update_view(Firmware& state) {
-    const auto& frame = state.frames.values[state.index];
+    const auto& frame = state.frames->values[state.index];
     auto snapshot = frame.snapshot;
     overlay_demo(state, snapshot);
     render_snapshot(state, snapshot, true);
@@ -428,8 +508,12 @@ extern "C" void app_main() {
     auto* board = new (std::nothrow) brvd::display::Board;   // internal RAM for DSI ISR callback context
     ESP_ERROR_CHECK(board ? ESP_OK : ESP_ERR_NO_MEM);
     void* fw_mem = heap_caps_calloc(1, sizeof(Firmware), kExternal);
-    ESP_ERROR_CHECK(fw_mem ? ESP_OK : ESP_ERR_NO_MEM);
+    void* frames_mem = heap_caps_calloc(1, sizeof(brvd::ui::Frames), kExternal);
+    void* demo_mem = heap_caps_calloc(1, sizeof(brvd::Snapshot), kExternal);
+    ESP_ERROR_CHECK((fw_mem && frames_mem && demo_mem) ? ESP_OK : ESP_ERR_NO_MEM);
     auto* state = new (fw_mem) Firmware(*board);
+    state->frames = new (frames_mem) brvd::ui::Frames;
+    state->demo = new (demo_mem) brvd::Snapshot;
     ESP_ERROR_CHECK(state->board.initialize());
     state->pixels = heap_caps_aligned_calloc(64, 1, brvd::display::kFrameBytes, kExternal);
     ESP_ERROR_CHECK(state->pixels ? ESP_OK : ESP_ERR_NO_MEM);
@@ -480,7 +564,7 @@ extern "C" void app_main() {
         firmware->sleep_dirty = true;
         firmware->sleep_changed_at = ticks();
     }, state);
-    state->demo = brvd::desktop::make_scene(brvd::desktop::SceneKind::Normal, false).snapshot;
+    *state->demo = brvd::desktop::make_scene(brvd::desktop::SceneKind::Normal, false).snapshot;
     select_scenario(*state, 0);
     if (state->bluetooth.has_saved_peer()) {
         state->live_mode = true;
@@ -489,13 +573,18 @@ extern "C" void app_main() {
     } else {
         update_view(*state);
     }
+    sync_wifi_settings(*state);
     ESP_ERROR_CHECK(state->view->bounds_ok() ? ESP_OK : ESP_ERR_INVALID_SIZE);
-    // Bluetooth manager is reached from Settings; no entry button on the main screen.
+    // Bluetooth and Wi-Fi managers are reached from Settings; no entry buttons on the main screen.
     state->bluetooth.mount(state->main_screen);
-    state->bluetooth.set_badges(state->model.source_badge, state->model.ble_badge, state->model.obd_badge);
     state->view->on_bluetooth([](void* context) {
         auto* firmware = static_cast<Firmware*>(context);
         firmware->bluetooth.open(firmware->view->theme());
+    }, state);
+    state->wifi.mount(state->main_screen);
+    state->view->on_wifi([](void* context) {
+        auto* firmware = static_cast<Firmware*>(context);
+        firmware->wifi.open(firmware->view->theme());
     }, state);
     state->view->on_health_save([](void* context) {
         auto* firmware = static_cast<Firmware*>(context);
@@ -516,23 +605,44 @@ extern "C" void app_main() {
         firmware->health_status_shown = true;
         firmware->health_status_at = now;
     }, state);
+    sync_header_status(*state);
     auto* input = lv_indev_create();
     ESP_ERROR_CHECK(input ? ESP_OK : ESP_ERR_NO_MEM);
     lv_indev_set_type(input, LV_INDEV_TYPE_POINTER);
     lv_indev_set_display(input, state->display);
     lv_indev_set_user_data(input, state);
     lv_indev_set_read_cb(input, read_touch);
-    state->last_step = state->last_live_render = state->last_live_log = state->last_heartbeat = state->last_activity_ms = ticks();
-    ESP_LOGI(kTag, "GRAPHITE_READY LVGL=9.4.0 GT911=0x%02x; mode=%s objects=%u",
+    state->boot_ms = state->last_step = state->last_live_render = state->last_live_log =
+        state->last_heartbeat = state->last_wifi_sync = state->last_activity_ms = ticks();
+    ESP_LOGI(kTag, "GRAPHITE_READY LVGL=9.4.0 GT911=0x%02x; mode=%s objects=%u heap_I=%zu",
              state->board.touch_address(), state->live_mode ? "LIVE_STANDBY" : "SIMULATED",
-             state->view->object_count());
+             state->view->object_count(), heap_caps_get_free_size(kInternal));
     if (!brvd_ble_start()) {
         ESP_LOGE(kTag, "BLE task creation failed; Graphite UI remains active");
     }
 
     for (;;) {
         const auto now = ticks();
-        state->bluetooth.update(now);
+        brvd_ble_phone_sync_tick(now);
+        const bool phone_sync_active = brvd_ble_phone_time_status().active;
+        if (!state->wifi_started &&
+            ((!phone_sync_active && brvd_ble_discovery().read(0).radio != brvd::bluetooth::Radio::Starting) ||
+             now - state->boot_ms >= 14000)) {
+            state->wifi_started = true;
+            if (!brvd_wifi_start()) {
+                ESP_LOGE(kTag, "Wi-Fi task creation failed; Graphite UI remains active");
+            }
+        }
+        const bool wifi_handshaking = state->wifi.manager().state() == brvd::wifi::Link::Connecting;
+        const bool ble_screen_open = lv_screen_active() == state->bluetooth.screen();
+        if (!wifi_handshaking || brvd_ble_obd_transport().connected() || ble_screen_open || phone_sync_active) {
+            state->bluetooth.update(now);
+        }
+        state->wifi.update(now);
+        if (now - state->last_wifi_sync >= 500) {
+            sync_wifi_settings(*state);
+            state->last_wifi_sync = now;
+        }
 
         const bool sim_selected = state->bluetooth.simulated_mode();
         const bool link_ready = !sim_selected && brvd_ble_obd_transport().connected();
@@ -559,7 +669,7 @@ extern "C" void app_main() {
                 state->last_live_render = now;
             }
         } else if (now - state->last_step >= 500) {
-            if (state->index + 1 < state->frames.count) ++state->index;
+            if (state->index + 1 < state->frames->count) ++state->index;
             else select_scenario(*state, (state->scenario + 1) % brvd::kScenarioIds.size());
             update_view(*state);
             state->last_step = now;

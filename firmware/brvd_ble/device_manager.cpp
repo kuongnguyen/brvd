@@ -100,6 +100,15 @@ void Manager::disconnect() {
     active_transport().disconnect();
     link = Link::Disconnected;
 }
+void Manager::resume_saved_reconnect(std::uint32_t now) {
+    if (demo || !has_saved) return;
+    selected = saved_peer;
+    rejected = false;
+    auto_paused = false;
+    retry_scheduled = false;
+    reconnect_attempts = 0;
+    next_auto_at = now;
+}
 void Manager::forget_saved() {
     if (!demo && busy()) {
         disconnect();
