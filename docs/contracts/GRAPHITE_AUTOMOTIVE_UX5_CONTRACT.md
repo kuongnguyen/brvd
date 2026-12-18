@@ -232,8 +232,18 @@ no fuel level, range or price. Implemented in `brvd/derived.hpp`.
   (`settimeofday`), updates Settings → Time (`YYYY-MM-DD HH:MM`), and immediately stops advertising + terminates the
   iPhone BLE link before opening the saved Vgate (`IOS-Vlink`) BLE connection. On subsequent boots with a bonded phone
   and unverified clock, BRVD waits up to `8 s` (`kPhoneBootWaitMs = 8000`) for iPhone auto-sync and switches immediately
-  to Vgate upon time sync or `8 s` timeout. Observed 2026-12-18 (Linux): `G7-R16..R19` + `UX5_bluetooth` PASS;
-  `esp32p4` cross-compile and physical iPhone + Vgate hardware handoff unverified in VM.
+  to Vgate upon time sync or `8 s` timeout. Post-vehicle fix (`fix/ux5-ble-cts-and-log-save`, 2026-12-18): defers phone
+  advertising until Vgate `BLE_GAP_EVENT_DISCONNECT` completes; avoids immediate Slave `ble_gap_security_initiate` on
+  already-bonded iPhone reconnects (preventing iOS SMP `status=13` collision, with `1.5 s` fallback if iOS forgot its
+  bond); retries `0x1805`/`0x2A2B` discovery/read up to 6 times (`1 s` interval) across transient iOS SMP Phase 3 / ANCS
+  dialog `ATT_ERR_INSUFFICIENT_AUTHEN` (`0x0105`); and sequentially subscribes CTS `0x2A2B` + ANCS Notification Source
+  `0x2902` CCCDs before disconnecting so iOS `bluetoothd` maintains background auto-reconnect. FATFS logger
+  (`firmware/brvd_log/vgate_logger.{hpp,cpp}`) adds `fsync(fileno(...))` on header write / 10 s periodic sync / flush so
+  un-rotated `vgate_NNN.log` files never remain `0 B` on ignition cut, plus synchronous `brvd::log::save_now()` wired to a
+  manual `SAVE LOG` button on Settings → DISPLAY AND SYSTEM → Storage (flushing pending NVS edits, live Journey
+  checkpoint, and draining/closing the active `vgate_NNN.log` with `SAVED` / `USB BUSY` / `NO STORAGE` feedback).
+  Observed 2026-12-18 (Linux): `62/62` CTest PASS (incl. `G7-R16..R20`, `UX5_alerts`, `UX5_bluetooth`); `esp32p4`
+  rebuild and live iPhone + Vgate vehicle re-verification pending on owner hardware.
 - Shared icon-first top status bar (UX5.18, `ui/graphite/status_bar.{hpp,cpp}`, `ui/graphite/assets/status_icons.c`):
   unifies the 48 px header across all 5 main pages, `GraphiteBluetoothView`, and `GraphiteWifiView`. Left retains
   `BRVD` • `HONDA BR-V` + `SIMULATED` / `LIVE OBD` source marker; right dynamically packs 5 anti-aliased `18×18`

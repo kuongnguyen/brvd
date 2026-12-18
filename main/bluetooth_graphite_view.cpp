@@ -369,6 +369,9 @@ void GraphiteBluetoothView::render() {
         } else if (ps.state == PhoneSync::Failed) {
             phone_color = c.danger;
             std::snprintf(line, sizeof(line), "iPhone: Sync failed");
+        } else if (ps.bonded && !ps.time_synced && ps.state == PhoneSync::TimedOut) {
+            phone_color = c.warn;
+            std::snprintf(line, sizeof(line), "iPhone: Paired (no time)");
         } else if (ps.bonded) {
             std::snprintf(line, sizeof(line), "iPhone: Paired");
         } else {

@@ -271,13 +271,19 @@ int ble_gap_conn_cancel() {
 uint16_t phone_active_conn = BLE_HS_CONN_HANDLE_NONE;
 bool phone_has_cts_1805 = true;
 bool phone_has_chr_2a2b = true;
+bool phone_has_ancs = true;
+bool defer_vgate_terminate_disconnect = false;
+unsigned phone_cts_cccd_writes = 0;
+unsigned phone_ancs_cccd_writes = 0;
 uint8_t phone_cts_payload[10] = {0xEA, 0x07, 12, 18, 9, 35, 42, 5, 0, 1}; // 2026-12-18 09:35:42 Fri
 
 int ble_gap_terminate(uint16_t conn_handle, uint8_t) {
     check(!in_critical, "ble_gap_terminate inside lock");
     ++terminates;
     if (conn_handle == active_conn) {
-        emit_disconnect(conn_handle, 0x16);
+        if (!defer_vgate_terminate_disconnect) {
+            emit_disconnect(conn_handle, 0x16);
+        }
     } else if (conn_handle == phone_active_conn && test_phone_gap_cb) {
         phone_active_conn = BLE_HS_CONN_HANDLE_NONE;
         ble_gap_event ev{};
@@ -303,6 +309,26 @@ int ble_gattc_disc_svc_by_uuid(uint16_t conn_handle, const ble_uuid_t* uuid,
                                int (*cb)(uint16_t, const ble_gatt_error*, const ble_gatt_svc*, void*),
                                void* arg) {
     check(!in_critical, "ble_gattc_disc_svc_by_uuid inside lock");
+    if (uuid && uuid->type == BLE_UUID_TYPE_128) {
+        static constexpr uint8_t kAncsSvc[16] = {
+            0xd0, 0x00, 0x2d, 0x12, 0x1e, 0x4b, 0x0f, 0xa4,
+            0x99, 0x4e, 0xce, 0xb5, 0x31, 0xf4, 0x05, 0x79
+        };
+        const auto* u128 = reinterpret_cast<const ble_uuid128_t*>(uuid);
+        check(std::memcmp(u128->value, kAncsSvc, sizeof(kAncsSvc)) == 0, "expected ANCS 128-bit UUID");
+        ble_gatt_error err{};
+        if (phone_has_ancs) {
+            ble_gatt_svc svc{};
+            svc.start_handle = 0x0040;
+            svc.end_handle = 0x0046;
+            svc.uuid.u128 = *u128;
+            err.status = 0;
+            cb(conn_handle, &err, &svc, arg);
+        }
+        err.status = BLE_HS_EDONE;
+        cb(conn_handle, &err, nullptr, arg);
+        return 0;
+    }
     const uint16_t u16 = ble_uuid_u16(uuid);
     if (u16 == 0x1805) {
         ble_gatt_error err{};
@@ -355,6 +381,33 @@ int ble_gattc_disc_all_chrs(uint16_t conn_handle, uint16_t start_handle, uint16_
         cb(conn_handle, &err, nullptr, arg);
         return 0;
     }
+    if (start_handle == 0x0040 && end_handle == 0x0046) {
+        static constexpr uint8_t kAncsNotifSrc[16] = {
+            0xbd, 0x1d, 0xa2, 0x99, 0xe6, 0x25, 0x58, 0x8c,
+            0xd9, 0x42, 0x01, 0x63, 0x0d, 0x12, 0xbf, 0x9f
+        };
+        ble_gatt_error err{};
+        ble_gatt_chr ns{};
+        ns.def_handle = 0x0041;
+        ns.val_handle = 0x0042;
+        ns.properties = BLE_GATT_CHR_PROP_NOTIFY;
+        ns.uuid.u128.u.type = BLE_UUID_TYPE_128;
+        std::memcpy(ns.uuid.u128.value, kAncsNotifSrc, sizeof(kAncsNotifSrc));
+        err.status = 0;
+        cb(conn_handle, &err, &ns, arg);
+
+        // Trailing ANCS Data Source characteristic to verify end-handle tightening to 0x0043.
+        ble_gatt_chr ds{};
+        ds.def_handle = 0x0044;
+        ds.val_handle = 0x0045;
+        ds.properties = BLE_GATT_CHR_PROP_NOTIFY;
+        ds.uuid.u128.u.type = BLE_UUID_TYPE_128;
+        cb(conn_handle, &err, &ds, arg);
+
+        err.status = BLE_HS_EDONE;
+        cb(conn_handle, &err, nullptr, arg);
+        return 0;
+    }
     check(start_handle == 0x0010 && end_handle == 0x0018, "service handle range");
     ble_gatt_error err{};
     if (peer.has_rx_2af0) {
@@ -386,6 +439,30 @@ int ble_gattc_disc_all_dscs(uint16_t conn_handle, uint16_t start_val_handle, uin
                             int (*cb)(uint16_t, const ble_gatt_error*, uint16_t, const ble_gatt_dsc*, void*),
                             void* arg) {
     check(!in_critical, "ble_gattc_disc_all_dscs inside lock");
+    if (start_val_handle == 0x0032 && end_handle == 0x0034) {
+        ble_gatt_error err{};
+        ble_gatt_dsc dsc{};
+        dsc.handle = 0x0033;
+        dsc.uuid.u16.u.type = BLE_UUID_TYPE_16;
+        dsc.uuid.u16.value = BLE_GATT_DSC_CLT_CFG_UUID16;
+        err.status = 0;
+        cb(conn_handle, &err, start_val_handle, &dsc, arg);
+        err.status = BLE_HS_EDONE;
+        cb(conn_handle, &err, start_val_handle, nullptr, arg);
+        return 0;
+    }
+    if (start_val_handle == 0x0042 && end_handle == 0x0043) {
+        ble_gatt_error err{};
+        ble_gatt_dsc dsc{};
+        dsc.handle = 0x0043;
+        dsc.uuid.u16.u.type = BLE_UUID_TYPE_16;
+        dsc.uuid.u16.value = BLE_GATT_DSC_CLT_CFG_UUID16;
+        err.status = 0;
+        cb(conn_handle, &err, start_val_handle, &dsc, arg);
+        err.status = BLE_HS_EDONE;
+        cb(conn_handle, &err, start_val_handle, nullptr, arg);
+        return 0;
+    }
     check(start_val_handle == 0x0012 && end_handle == 0x0013, "RX descriptor range tightened before TX");
     ble_gatt_error err{};
     if (peer.has_cccd_2902) {
@@ -412,6 +489,15 @@ int ble_gattc_write_flat(uint16_t conn_handle, uint16_t attr_handle,
         const auto* bytes = static_cast<const uint8_t*>(data);
         check(data_len == 2 && bytes[0] == 0x01 && bytes[1] == 0x00, "CCCD notify enable payload");
         err.status = peer.cccd_fail ? 5 : 0;
+        if (cb) cb(conn_handle, &err, &attr, arg);
+        return 0;
+    }
+    if (attr_handle == 0x0033 || attr_handle == 0x0043) {
+        const auto* bytes = static_cast<const uint8_t*>(data);
+        check(data_len == 2 && bytes[0] == 0x01 && bytes[1] == 0x00, "Phone CCCD notify enable payload");
+        if (attr_handle == 0x0033) ++phone_cts_cccd_writes;
+        else ++phone_ancs_cccd_writes;
+        err.status = 0;
         if (cb) cb(conn_handle, &err, &attr, arg);
         return 0;
     }
@@ -1067,7 +1153,159 @@ int main() {
         check(brvd_ble_peer_store().load(check_vgate) && std::strcmp(check_vgate.name, "IOS-Vlink") == 0,
               "G7-R19 Vgate saved peer preserved when unpairing phone");
     }
-    test_nvs_reset();
+    // Verify G7-R17 and G7-R18A subscribed both CTS 0x2A2B CCCD and ANCS Notification Source CCCD.
+    check(phone_cts_cccd_writes == 2 && phone_ancs_cccd_writes == 2,
+          "G7-R20 CTS and ANCS CCCD 0x2902 subscribed before disconnecting");
 
-    std::puts("G7-R01 through G7-R19 BLE GATT, ELM327 ATH1, LivePoller, NVS & iPhone CTS time-sync tests passed");
+    // G7-R20A/B/C: iOS CTS transient auth retry (0x0105), bonded reconnect Security Request avoidance,
+    // 1500ms forgotten-bond security fallback, and clean Vgate disconnect wait before advertising.
+    {
+        static unsigned sec_init_calls = 0;
+        static unsigned transient_auth_failures_left = 0;
+        test_security_initiate_hook = [](uint16_t) -> int {
+            check(!in_critical, "ble_gap_security_initiate inside lock");
+            ++sec_init_calls;
+            return 0;
+        };
+        test_gattc_read_hook = [](uint16_t conn_handle, uint16_t attr_handle,
+                                  int (*cb)(uint16_t, const ble_gatt_error*, ble_gatt_attr*, void*), void* arg) -> int {
+            check(!in_critical, "ble_gattc_read inside lock");
+            check(attr_handle == 0x0032, "expected CTS 0x2A2B val_handle");
+            if (transient_auth_failures_left > 0) {
+                --transient_auth_failures_left;
+                ble_gatt_error err{};
+                err.status = 0x0105; // ATT_ERR_INSUFFICIENT_AUTHEN while iOS pairing/ANCS modal completes
+                cb(conn_handle, &err, nullptr, arg);
+                return 0;
+            }
+            os_mbuf mbuf{phone_cts_payload, sizeof(phone_cts_payload)};
+            ble_gatt_attr attr{};
+            attr.handle = attr_handle;
+            attr.om = &mbuf;
+            ble_gatt_error err{};
+            err.status = 0;
+            cb(conn_handle, &err, &attr, arg);
+            return 0;
+        };
+
+        test_nvs_reset();
+        test_bonded_peer_count = 0;
+        test_ble_system_epoch_sec = 0;
+        test_ble_now_us = 400000LL * 1000LL;
+        phone_cts_payload[4] = 16; // 16:45:00
+        phone_cts_payload[5] = 45;
+        phone_cts_payload[6] = 0;
+        phone_cts_cccd_writes = 0;
+        phone_ancs_cccd_writes = 0;
+        check(brvd_ble_peer_store().save(vgate_device()), "G7-R20 save Vgate");
+        ble_hs_cfg.sync_cb();
+
+        Manager mgr(brvd_ble_discovery(), brvd_ble_gatt_transport(), sim, &brvd_ble_peer_store());
+        mgr.tick(400000);
+        drain_events();
+        emit_connect_ok(25);
+        mgr.tick(400100);
+        check(mgr.state() == Link::Connected, "G7-R20C Vgate initially connected");
+
+        // G7-R20C: Tapping PAIR PHONE while Vgate is still terminating defers ble_gap_adv_start until Vgate drops!
+        defer_vgate_terminate_disconnect = true;
+        check(brvd_ble_start_phone_sync(true), "G7-R20C start manual phone sync while Vgate active");
+        drain_events();
+        check(!test_adv_active, "G7-R20C phone advertising waits for Vgate BLE_GAP_EVENT_DISCONNECT");
+        defer_vgate_terminate_disconnect = false;
+        emit_disconnect(25, 0x16);
+        check(test_adv_active && test_last_adv_duration_ms == 60000,
+              "G7-R20C phone advertising starts immediately when Vgate disconnect completes");
+
+        // G7-R20A: Unbonded first-time pairing calls ble_gap_security_initiate at t=0, survives two transient
+        // 0x0105 ATT auth errors without dropping link, retries at +1000ms intervals, and syncs time + CCCDs!
+        sec_init_calls = 0;
+        transient_auth_failures_left = 2;
+        phone_active_conn = 51;
+        test_adv_active = false;
+        {
+            ble_gap_event cev{};
+            cev.type = BLE_GAP_EVENT_CONNECT;
+            cev.connect.status = 0;
+            cev.connect.conn_handle = 51;
+            test_phone_gap_cb(&cev, test_phone_gap_arg);
+        }
+        check(sec_init_calls == 1, "G7-R20A unbonded connect initiates SMP security immediately");
+        {
+            test_bonded_peer_count = 1;
+            ble_gap_event eev{};
+            eev.type = BLE_GAP_EVENT_ENC_CHANGE;
+            eev.enc_change.status = 0;
+            eev.enc_change.conn_handle = 51;
+            test_phone_gap_cb(&eev, test_phone_gap_arg);
+        }
+        // Attempt #1 failed with 0x0105 -> link MUST remain connected and active!
+        check(phone_active_conn == 51 && brvd_ble_phone_time_status().active && !brvd_ble_phone_time_status().time_synced,
+              "G7-R20A link kept open after transient 0x0105 CTS read error");
+
+        // Advance +1000ms -> Attempt #2 (still 1 transient failure left -> schedules Attempt #3).
+        test_ble_now_us = 401100LL * 1000LL;
+        brvd_ble_phone_sync_tick(401100);
+        drain_events();
+        check(phone_active_conn == 51 && transient_auth_failures_left == 0 && brvd_ble_phone_time_status().active,
+              "G7-R20A second attempt retried at +1000ms and kept link open");
+
+        // Advance +1000ms -> Attempt #3 succeeds, writes CTS + ANCS CCCDs, and disconnects cleanly!
+        test_ble_now_us = 402100LL * 1000LL;
+        brvd_ble_phone_sync_tick(402100);
+        drain_events();
+        const auto synced = brvd_ble_phone_time_status();
+        check(!synced.active && synced.state == brvd::bluetooth::PhoneSync::Synced &&
+              synced.time_synced && std::strcmp(synced.time_text, "2026-12-18 16:45") == 0 &&
+              phone_active_conn == BLE_HS_CONN_HANDLE_NONE &&
+              phone_cts_cccd_writes == 1 && phone_ancs_cccd_writes == 1,
+              "G7-R20A third attempt synced clock, subscribed CTS+ANCS CCCDs, and disconnected");
+
+        // G7-R20B: Bonded iPhone reconnect does NOT call ble_gap_security_initiate at t=0 (preventing iOS status=13),
+        // and falls back to ble_gap_security_initiate at +1500ms if iOS forgot its bond.
+        test_ble_system_epoch_sec = 0;
+        test_ble_now_us = 500000LL * 1000LL;
+        ble_hs_cfg.sync_cb();
+        check(brvd_ble_phone_time_status().active && test_adv_active, "G7-R20B boot sync started for bonded iPhone");
+
+        sec_init_calls = 0;
+        phone_active_conn = 52;
+        test_adv_active = false;
+        {
+            ble_gap_event cev{};
+            cev.type = BLE_GAP_EVENT_CONNECT;
+            cev.connect.status = 0;
+            cev.connect.conn_handle = 52;
+            test_phone_gap_cb(&cev, test_phone_gap_arg);
+        }
+        check(sec_init_calls == 0, "G7-R20B bonded reconnect avoids immediate Slave Security Request collision");
+
+        // Still 0 at +1499ms; if iOS didn't encrypt (e.g. forgot bond), +1500ms triggers fallback security initiate.
+        test_ble_now_us = 501499LL * 1000LL;
+        brvd_ble_phone_sync_tick(501499);
+        drain_events();
+        check(sec_init_calls == 0, "G7-R20B waits full 1500ms for Central LL_START_ENC_REQ");
+
+        test_ble_now_us = 501500LL * 1000LL;
+        brvd_ble_phone_sync_tick(501500);
+        drain_events();
+        check(sec_init_calls == 1, "G7-R20B 1500ms fallback triggers security initiate when unencrypted");
+
+        {
+            ble_gap_event eev{};
+            eev.type = BLE_GAP_EVENT_ENC_CHANGE;
+            eev.enc_change.status = 0;
+            eev.enc_change.conn_handle = 52;
+            test_phone_gap_cb(&eev, test_phone_gap_arg);
+        }
+        check(!brvd_ble_phone_time_status().active &&
+              brvd_ble_phone_time_status().state == brvd::bluetooth::PhoneSync::Synced &&
+              phone_active_conn == BLE_HS_CONN_HANDLE_NONE,
+              "G7-R20B completed time sync after security fallback");
+
+        test_security_initiate_hook = nullptr;
+        test_nvs_reset();
+    }
+
+    std::puts("G7-R01 through G7-R20 BLE GATT, ELM327 ATH1, LivePoller, NVS & iPhone CTS time-sync tests passed");
 }

@@ -22,7 +22,11 @@ public:
     // Moves to the next (+1) or previous (-1) page; clamped, no wrap-around. Used by the swipe gesture.
     void step_page(int delta);
     void set_theme(Theme theme);
-    void set_storage_text(const char* value);
+    void set_storage_text(const char* value, Tone tone = Tone::Normal);
+    lv_obj_t* storage_save_button() const noexcept { return storage_save_button_; }
+    void on_storage_save(void (*callback)(void*), void* context) noexcept {
+        storage_save_cb_ = callback; storage_save_ctx_ = context;
+    }
     void set_time_text(const char* value);
     void set_wifi_status(const char* value, bool connected = false);
     // Display backlight brightness (10..100 %, step 10 %). set_brightness() is for boot-time load and never notifies.
@@ -125,6 +129,7 @@ private:
     static void journey_event(lv_event_t* event);
     static void health_event(lv_event_t* event);
     static void health_save_event(lv_event_t* event);
+    static void storage_save_event(lv_event_t* event);
     void journey_action(int action);
     void health_action(int action);
 
@@ -210,6 +215,10 @@ private:
     bool wifi_connected_{false};
     lv_obj_t* source_value_{nullptr};
     lv_obj_t* storage_value_{nullptr};
+    lv_obj_t* storage_save_button_{nullptr};
+    Tone storage_tone_{Tone::Normal};
+    void (*storage_save_cb_)(void*){nullptr};
+    void* storage_save_ctx_{nullptr};
     lv_obj_t* time_value_{nullptr};
     lv_obj_t* backing_{nullptr};
     lv_point_t swipe_start_{};
