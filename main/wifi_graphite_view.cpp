@@ -359,10 +359,13 @@ void GraphiteWifiView::open(gfx::Theme theme) {
 
 void GraphiteWifiView::open_keyboard(bool show_panel) {
     keyboard_open_ = show_panel;
-    std::memset(password_, 0, sizeof(password_));
-    password_len_ = 0;
     show_password_ = false;
     if (show_panel) {
+        if (std::strcmp(draft_ssid_, manager_.selected().ssid) != 0) {
+            std::memset(password_, 0, sizeof(password_));
+            password_len_ = 0;
+            std::snprintf(draft_ssid_, sizeof(draft_ssid_), "%s", manager_.selected().ssid);
+        }
         apply_keyboard_mode(KeyMode::Lower);
         char title[80];
         std::snprintf(title, sizeof(title), "Password: %s", manager_.selected().ssid);
@@ -420,6 +423,7 @@ void GraphiteWifiView::backspace() {
 
 void GraphiteWifiView::clear_password() {
     std::memset(password_, 0, sizeof(password_));
+    std::memset(draft_ssid_, 0, sizeof(draft_ssid_));
     password_len_ = 0;
     refresh_password_display();
     if (keyboard_open_) render();
@@ -481,6 +485,7 @@ void GraphiteWifiView::handle(lv_obj_t* target) {
     }
 
     if (target == back_button_) {
+        clear_password();
         lv_screen_load(home_);
         return;
     }
@@ -498,6 +503,7 @@ void GraphiteWifiView::handle(lv_obj_t* target) {
     } else if (target == next_button_ && first_ + kPageSize < shown_.count) {
         first_ += kPageSize;
     } else if (target == forget_button_) {
+        clear_password();
         manager_.forget_saved();
     } else if (target == password_button_) {
         if (manager_.selected().ssid[0] && manager_.selected().security == Security::Secured && !manager_.busy()) {
@@ -525,6 +531,9 @@ void GraphiteWifiView::update(std::uint32_t now) {
     if (now - last_ < 100) return;
     last_ = now;
     manager_.tick(now);
+    if (manager_.state() == Link::Connected && password_len_ > 0) {
+        clear_password();
+    }
     if (screen_ && lv_screen_active() == screen_) render();
 }
 

@@ -46,6 +46,8 @@ TaskHandle_t g_worker_task = nullptr;
 Radio g_radio = Radio::Starting;
 bool g_driver_ready = false;
 bool g_sta_started = false;
+bool g_sta_associated = false;
+bool g_reconnecting = false;
 bool g_desired_enabled = true;
 
 Network g_networks[kMaxNetworks]{};
@@ -130,12 +132,18 @@ void on_wifi_event(void*, esp_event_base_t base, std::int32_t id, void* data) {
             portEXIT_CRITICAL(&g_lock);
             break;
         case WIFI_EVENT_STA_STOP:
+            // Note: esp-hosted-mcu v2.3.2 (rpc_wrap.c:156) posts a synthetic WIFI_EVENT_STA_STOP
+            // immediately before WIFI_EVENT_STA_START + WIFI_EVENT_STA_CONNECTED on association.
+            // Only clear active connection state when Wi-Fi was actually disabled by the host.
             portENTER_CRITICAL(&g_lock);
-            g_sta_started = false;
-            if (!g_desired_enabled) g_radio = Radio::Disabled;
-            g_link = Link::Disconnected;
-            g_active_attempt = false;
-            g_ip[0] = '\0';
+            if (!g_desired_enabled) {
+                g_sta_started = false;
+                g_sta_associated = false;
+                g_radio = Radio::Disabled;
+                g_link = Link::Disconnected;
+                g_active_attempt = false;
+                g_ip[0] = '\0';
+            }
             portEXIT_CRITICAL(&g_lock);
             break;
         case WIFI_EVENT_SCAN_DONE:
@@ -147,12 +155,16 @@ void on_wifi_event(void*, esp_event_base_t base, std::int32_t id, void* data) {
         case WIFI_EVENT_STA_CONNECTED: {
             const auto* ev = static_cast<const wifi_event_sta_connected_t*>(data);
             portENTER_CRITICAL(&g_lock);
+            g_sta_associated = true;
             if (ev && ev->ssid_len > 0) {
                 const std::size_t n = std::min<std::size_t>(ev->ssid_len, kMaxSsidLen);
                 std::memcpy(g_active_ssid, ev->ssid, n);
                 g_active_ssid[n] = '\0';
             }
-            copy_text(g_detail, sizeof(g_detail), "Waiting for DHCP IP...");
+            if (g_link != Link::Connected) {
+                g_link = Link::Connecting;
+                copy_text(g_detail, sizeof(g_detail), "Waiting for DHCP IP...");
+            }
             portEXIT_CRITICAL(&g_lock);
             ESP_LOGI(kTag, "WIFI_STA_ASSOC ssid=%s ch=%u", g_active_ssid, ev ? static_cast<unsigned>(ev->channel) : 0u);
             break;
@@ -162,6 +174,12 @@ void on_wifi_event(void*, esp_event_base_t base, std::int32_t id, void* data) {
             const std::uint8_t reason = ev ? ev->reason : 0;
             bool was_active = false;
             portENTER_CRITICAL(&g_lock);
+            g_sta_associated = false;
+            if (g_reconnecting) {
+                g_reconnecting = false;
+                portEXIT_CRITICAL(&g_lock);
+                break;
+            }
             was_active = g_active_attempt;
             g_active_attempt = false;
             g_ip[0] = '\0';
@@ -665,6 +683,19 @@ void process_worker_step(unsigned& rssi_ticks) {
 
     if (do_connect && g_sta_started && target_enabled) {
         (void)esp_wifi_scan_stop();
+        bool already_assoc = false;
+        portENTER_CRITICAL(&g_lock);
+        already_assoc = g_sta_associated;
+        if (already_assoc) g_reconnecting = true;
+        portEXIT_CRITICAL(&g_lock);
+        if (already_assoc) {
+            (void)esp_wifi_disconnect();
+            vTaskDelay(pdMS_TO_TICKS(50));
+            portENTER_CRITICAL(&g_lock);
+            g_reconnecting = false;
+            g_sta_associated = false;
+            portEXIT_CRITICAL(&g_lock);
+        }
         wifi_config_t wifi_cfg{};
         std::memcpy(wifi_cfg.sta.ssid, creds.ssid, std::min(std::strlen(creds.ssid), kMaxSsidLen));
         if (creds.security == Security::Secured) {

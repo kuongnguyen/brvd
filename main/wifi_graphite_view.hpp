@@ -87,6 +87,7 @@ private:
     bool keyboard_open_{false};
     bool show_password_{false};
     KeyMode key_mode_{KeyMode::Lower};
+    char draft_ssid_[kMaxSsidLen + 1]{};
     char password_[kMaxPassLen + 1]{};
     std::size_t password_len_{};
     lv_style_t st_bg_, st_card_, st_line_, st_txt_, st_muted_, st_accent_, st_button_, st_pressed_, st_checked_,

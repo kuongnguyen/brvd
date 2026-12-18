@@ -254,6 +254,23 @@ void Manager::tick(std::uint32_t now) {
         return;
     }
 
+    if (status_.link == Link::Connected) {
+        link_ = Link::Connected;
+        reconnect_attempts_ = 0;
+        retry_scheduled_ = false;
+        if (active_creds_.ssid[0] != '\0') {
+            const bool changed = !has_saved_ ||
+                std::strcmp(saved_.ssid, active_creds_.ssid) != 0 ||
+                std::strcmp(saved_.password, active_creds_.password) != 0 ||
+                saved_.security != active_creds_.security;
+            if (changed && (!store_ || store_->save(active_creds_))) {
+                saved_ = active_creds_;
+                has_saved_ = true;
+            }
+        }
+        return;
+    }
+
     if (has_saved_ && !auto_paused_ && current_radio == Radio::Ready) {
         const bool due = !retry_scheduled_ || static_cast<std::int32_t>(now - next_auto_at_) >= 0;
         if (due) {

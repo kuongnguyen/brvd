@@ -462,12 +462,26 @@ void test_esp_driver_and_privacy() {
     require(en && std::strcmp(loaded.ssid, "HomeMesh") == 0 && std::strcmp(loaded.password, kSecret) == 0,
             "NVS round-trip");
 
-    // Queue connect, process worker tick, then deliver IP_EVENT_STA_GOT_IP and SNTP sync callback.
+    // Queue connect, process worker tick, simulate esp-hosted rpc_wrap.c:156 synthetic STA_STOP -> STA_START ->
+    // STA_CONNECTED bounce, verify link stays Connecting (never drops to Disconnected), then deliver GOT_IP + SNTP.
     brvd_wifi_station_transport().start(creds, 1000);
     g_worker_steps_left = 1;
     try { g_captured_worker(nullptr); } catch (const StopWorker&) {}
     require(g_connect_called && std::strcmp(reinterpret_cast<const char*>(g_last_sta_cfg.ssid), "HomeMesh") == 0,
             "esp_wifi_connect called with SSID");
+
+    require(g_wifi_handler != nullptr, "Wi-Fi handler registered");
+    g_wifi_handler(nullptr, WIFI_EVENT, WIFI_EVENT_STA_STOP, nullptr);
+    require(brvd_wifi_station_transport().poll(1100).link == Link::Connecting,
+            "synthetic STA_STOP must not cancel active Connecting state");
+    g_wifi_handler(nullptr, WIFI_EVENT, WIFI_EVENT_STA_START, nullptr);
+    wifi_event_sta_connected_t assoc{};
+    std::memcpy(assoc.ssid, "HomeMesh", 8);
+    assoc.ssid_len = 8;
+    assoc.channel = 8;
+    g_wifi_handler(nullptr, WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, &assoc);
+    require(brvd_wifi_station_transport().poll(1200).link == Link::Connecting,
+            "remains Connecting while waiting for DHCP IP");
 
     ip_event_got_ip_t got_ip{};
     got_ip.ip_info.ip.addr = (192u) | (168u << 8) | (43u << 16) | (88u << 24);

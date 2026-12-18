@@ -370,7 +370,12 @@ extern "C" void app_main() {
                 ESP_LOGE(kTag, "Wi-Fi task creation failed; Graphite UI remains active");
             }
         }
-        state->bluetooth.update(now);
+        const bool wifi_handshaking = state->wifi.manager().state() == brvd::wifi::Link::Connecting;
+        const bool ble_screen_open = lv_screen_active() != state->main_screen &&
+                                     lv_screen_active() != state->wifi.screen();
+        if (!wifi_handshaking || brvd_ble_obd_transport().connected() || ble_screen_open) {
+            state->bluetooth.update(now);
+        }
         state->wifi.update(now);
         if (now - state->last_wifi_sync >= 500) {
             sync_wifi_settings(*state);
