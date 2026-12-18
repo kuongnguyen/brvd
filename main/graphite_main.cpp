@@ -181,6 +181,63 @@ void select_scenario(Firmware& state, std::size_t selected) {
              state.result.signature, state.frames->count, state.result.checks);
 }
 
+void sync_header_status(Firmware& state) {
+    brvd::gfx::HeaderStatus hs{};
+    hs.source = state.model.source_badge;
+    hs.source_tone = state.model.live
+        ? (state.model.connected ? brvd::gfx::Tone::Accent : brvd::gfx::Tone::Muted)
+        : brvd::gfx::Tone::Accent;
+
+    const auto phone_ts = brvd_ble_phone_time_status();
+    if (state.bluetooth.simulated_mode()) {
+        hs.ble = brvd::gfx::LinkIndicator::Unavailable;
+    } else if (phone_ts.active) {
+        hs.ble = brvd::gfx::LinkIndicator::PhoneSync;
+    } else {
+        const auto ble_radio = brvd_ble_discovery().read(0).radio;
+        const auto ble_link = state.bluetooth.device_manager().state();
+        if (ble_radio == brvd::bluetooth::Radio::Starting || ble_radio == brvd::bluetooth::Radio::Unavailable) {
+            hs.ble = brvd::gfx::LinkIndicator::Unavailable;
+        } else if (ble_link == brvd::bluetooth::Link::Connected || brvd_ble_obd_transport().connected()) {
+            hs.ble = brvd::gfx::LinkIndicator::Connected;
+        } else if (ble_link == brvd::bluetooth::Link::Connecting || ble_link == brvd::bluetooth::Link::Pairing) {
+            hs.ble = brvd::gfx::LinkIndicator::Connecting;
+        } else {
+            hs.ble = brvd::gfx::LinkIndicator::Off;
+        }
+    }
+
+    if (!state.wifi_started) {
+        hs.wifi = brvd::gfx::LinkIndicator::Unavailable;
+    } else {
+        const auto wifi_radio = state.wifi.manager().page(0).radio;
+        const auto wifi_link = state.wifi.manager().state();
+        if (wifi_radio == brvd::wifi::Radio::Starting || wifi_radio == brvd::wifi::Radio::Unavailable) {
+            hs.wifi = brvd::gfx::LinkIndicator::Unavailable;
+        } else if (!state.wifi.manager().enabled()) {
+            hs.wifi = brvd::gfx::LinkIndicator::Off;
+        } else if (wifi_link == brvd::wifi::Link::Connected) {
+            hs.wifi = brvd::gfx::LinkIndicator::Connected;
+        } else if (wifi_link == brvd::wifi::Link::Connecting || wifi_radio == brvd::wifi::Radio::Scanning) {
+            hs.wifi = brvd::gfx::LinkIndicator::Connecting;
+        } else {
+            hs.wifi = brvd::gfx::LinkIndicator::Off;
+        }
+    }
+
+    char wifi_time[32]{};
+    state.wifi.settings_time_label(wifi_time, sizeof(wifi_time));
+    if (phone_ts.time_synced && brvd::gfx::extract_hm(phone_ts.time_text, hs.time_hm)) {
+        hs.time_valid = true;
+    } else if (brvd::gfx::extract_hm(wifi_time, hs.time_hm)) {
+        hs.time_valid = true;
+    }
+
+    state.view->set_header_status(hs);
+    state.bluetooth.set_header_status(hs);
+    state.wifi.set_header_status(hs);
+}
+
 void sync_wifi_settings(Firmware& state) {
     char wifi_label[32]{};
     char time_label[32]{};
@@ -195,6 +252,7 @@ void sync_wifi_settings(Firmware& state) {
     }
     state.view->set_wifi_status(wifi_label, state.wifi.connected());
     state.view->set_time_text(time_label);
+    sync_header_status(state);
 }
 
 void render_snapshot(Firmware& state, const brvd::Snapshot& snapshot, bool force_refresh) {
@@ -204,8 +262,7 @@ void render_snapshot(Firmware& state, const brvd::Snapshot& snapshot, bool force
     state.trip.update(snapshot);
     state.model = brvd::gfx::present(snapshot, state.trip.summary());
     state.view->update(state.model);
-    state.bluetooth.set_badges(state.model.source_badge, state.model.ble_badge, state.model.obd_badge);
-    state.wifi.set_badges(state.model.source_badge, state.model.ble_badge, state.model.obd_badge);
+    sync_header_status(state);
     state.update_us = esp_timer_get_time() - state.pending_update;
     if (force_refresh || lv_screen_active() == state.main_screen) {
         const auto refresh_start = esp_timer_get_time();
@@ -342,17 +399,16 @@ extern "C" void app_main() {
     ESP_ERROR_CHECK(state->view->bounds_ok() ? ESP_OK : ESP_ERR_INVALID_SIZE);
     // Bluetooth and Wi-Fi managers are reached from Settings; no entry buttons on the main screen.
     state->bluetooth.mount(state->main_screen);
-    state->bluetooth.set_badges(state->model.source_badge, state->model.ble_badge, state->model.obd_badge);
     state->view->on_bluetooth([](void* context) {
         auto* firmware = static_cast<Firmware*>(context);
         firmware->bluetooth.open(firmware->view->theme());
     }, state);
     state->wifi.mount(state->main_screen);
-    state->wifi.set_badges(state->model.source_badge, state->model.ble_badge, state->model.obd_badge);
     state->view->on_wifi([](void* context) {
         auto* firmware = static_cast<Firmware*>(context);
         firmware->wifi.open(firmware->view->theme());
     }, state);
+    sync_header_status(*state);
     auto* input = lv_indev_create();
     ESP_ERROR_CHECK(input ? ESP_OK : ESP_ERR_NO_MEM);
     lv_indev_set_type(input, LV_INDEV_TYPE_POINTER);

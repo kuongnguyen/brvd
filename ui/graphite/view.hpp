@@ -1,5 +1,6 @@
 #pragma once
 #include "alert.hpp"
+#include "status_bar.hpp"
 #include "theme.hpp"
 #include <lvgl.h>
 #include <array>
@@ -14,6 +15,8 @@ public:
     View(const View&) = delete;
     View& operator=(const View&) = delete;
     void update(const Model& model);
+    void set_header_status(const HeaderStatus& status);
+    const StatusBar& status_bar() const noexcept { return header_; }
     void set_page(Page page);
     // Moves to the next (+1) or previous (-1) page; clamped, no wrap-around. Used by the swipe gesture.
     void step_page(int delta);
@@ -125,7 +128,9 @@ private:
     lv_style_t st_bg_, st_card_, st_hero_card_, st_line_, st_txt_, st_muted_, st_accent_, st_warn_, st_track_, st_fill_,
                st_nav_idle_, st_nav_on_, st_backing_, st_dot_, st_button_;
     // widgets updated from the model
-    lv_obj_t *source_badge_{nullptr}, *ble_badge_{nullptr}, *obd_badge_{nullptr};
+    StatusBar header_{};
+    HeaderStatus header_status_{};
+    bool external_header_status_{false};
     Metric coolant_{}, voltage_{}, load_{}, trip_{}, drive_time_{}, fuel_rate_{};
     lv_obj_t *speed_arc_{nullptr}, *speed_scale_{nullptr};
     lv_obj_t *speed_{nullptr}, *speed_tag_{nullptr}, *rpm_{nullptr}, *rpm_tag_{nullptr}, *rpm_fill_{nullptr};

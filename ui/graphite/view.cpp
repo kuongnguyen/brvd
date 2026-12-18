@@ -122,13 +122,7 @@ View::~View() {
 }
 
 void View::build_header() {
-    box(root_, 0, 47, 800, 1, &st_line_);
-    text(root_, -1, "BRVD", &brvd_bold_16, &st_txt_, 16, 14, 52, 20);
-    box(root_, 68, 20, 8, 8, &st_dot_);
-    text(root_, -1, "HONDA BR-V", &brvd_bold_14, &st_muted_, 92, 16, 130, 18);
-    source_badge_ = text(root_, -1, "SIMULATED", &brvd_bold_14, &st_accent_, 400, 16, 140, 18, LV_TEXT_ALIGN_RIGHT);
-    ble_badge_ = text(root_, -1, "BLE OFF", &brvd_bold_14, &st_muted_, 552, 16, 100, 18, LV_TEXT_ALIGN_RIGHT);
-    obd_badge_ = text(root_, -1, "OBD MOCK", &brvd_bold_14, &st_muted_, 664, 16, 120, 18, LV_TEXT_ALIGN_RIGHT);
+    header_.build(root_, theme_);
 }
 void View::build_nav() {
     box(root_, 0, kHeader + kContent, 800, 1, &st_line_);
@@ -527,6 +521,7 @@ void View::apply_palette() {
     if (wifi_value_) lv_obj_set_style_text_color(wifi_value_, color(wifi_connected_ ? c.accent : c.muted), 0);
     for (auto* b : brightness_buttons_)
         if (b) lv_obj_set_style_text_color(lv_obj_get_child(b, 0), color(c.accent), 0);
+    header_.set_theme(theme_);
     refresh_alerts();
 }
 
@@ -549,6 +544,12 @@ void View::apply_row(lv_obj_t* label, const Field& field) {
                         abnormal(field) ? state_tag(field) : "--";
     set_text(label, shown);
     tone(label, abnormal(field) ? Tone::Warn : field.tone, field.current);
+}
+
+void View::set_header_status(const HeaderStatus& status) {
+    external_header_status_ = true;
+    header_status_ = status;
+    header_.update(header_status_);
 }
 
 void View::set_page(Page page) {
@@ -576,6 +577,10 @@ void View::set_storage_text(const char* value) {
 }
 void View::set_time_text(const char* value) {
     if (!time_value_ || !value) return;
+    if (!external_header_status_) {
+        header_status_.time_valid = extract_hm(value, header_status_.time_hm);
+        header_.update(header_status_);
+    }
     char buf[32]{};
     std::snprintf(buf, sizeof buf, "%s", value);
     const auto* font = lv_obj_get_style_text_font(time_value_, LV_PART_MAIN);
@@ -594,6 +599,18 @@ void View::set_time_text(const char* value) {
 void View::set_wifi_status(const char* value, bool connected) {
     if (!wifi_value_ || !value) return;
     wifi_connected_ = connected;
+    if (!external_header_status_) {
+        if (connected) {
+            header_status_.wifi = LinkIndicator::Connected;
+        } else if (std::strcmp(value, "Unavailable") == 0 || std::strcmp(value, "Starting...") == 0) {
+            header_status_.wifi = LinkIndicator::Unavailable;
+        } else if (std::strcmp(value, "Connecting...") == 0 || std::strcmp(value, "Scanning...") == 0) {
+            header_status_.wifi = LinkIndicator::Connecting;
+        } else {
+            header_status_.wifi = LinkIndicator::Off;
+        }
+        header_.update(header_status_);
+    }
     char buf[40]{};
     std::snprintf(buf, sizeof buf, "%s", value);
     const auto* font = lv_obj_get_style_text_font(wifi_value_, LV_PART_MAIN);
@@ -624,7 +641,13 @@ void View::set_brightness(std::uint8_t percent) {
 
 void View::update(const Model& m) {
     model_ = m; have_model_ = true;
-    set_text(source_badge_, m.source_badge); set_text(ble_badge_, m.ble_badge); set_text(obd_badge_, m.obd_badge);
+    header_status_.source = m.source_badge;
+    header_status_.source_tone = m.live ? (m.connected ? Tone::Accent : Tone::Muted) : Tone::Accent;
+    if (!external_header_status_) {
+        header_status_.ble = m.live ? (m.connected ? LinkIndicator::Connected : LinkIndicator::Off)
+                                    : LinkIndicator::Unavailable;
+    }
+    header_.update(header_status_);
     apply_metric(coolant_, m.coolant); apply_metric(voltage_, m.voltage); apply_metric(load_, m.load);
     apply_metric(trip_, m.trip_km); apply_metric(drive_time_, m.drive_time); apply_metric(fuel_rate_, m.fuel_rate);
     // Alerts: only current data can raise a level; stale/unknown values stay grey and never look "normal".
@@ -730,7 +753,7 @@ bool View::bounds_ok() const {
     struct Box { int x, y, w, h; const char* text; };
     std::vector<Box> boxes;
     boxes.reserve(labels_.size());
-    bool ok = true;
+    bool ok = header_.bounds_ok();
     for (const auto& label : labels_) {
         if (label.page == kAlertPage) { if (!(alerts_open_ && page_ == Page::Settings)) continue; }
         else if (label.page >= 0 && (label.page != static_cast<int>(page_) || (label.page == static_cast<int>(Page::Settings) && alerts_open_))) continue;

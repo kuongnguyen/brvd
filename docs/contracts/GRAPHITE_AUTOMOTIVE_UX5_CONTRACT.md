@@ -25,7 +25,7 @@ recorded as ✔; everything else is marked ESTIMATE / UNVERIFIED.
 | accent / line | `#19cbe7` / `#29404e` | `#007c95` / `#c5d4dd` |
 
 Header 48 px, bottom nav 60 px (buttons ≥ 48 px), content 372 px. Drive cockpit: 3 columns 180 | flex | 180.
-Mandatory on every screen: source badges (`SIMULATED`/`BLE OFF`/`OBD MOCK` or `LIVE OBD`/`BLE ON`/`OBD LIVE`).
+Mandatory on every screen: source marker (`SIMULATED` or `LIVE OBD`, left) and compact icon-first status cluster (`BLE`, `Wi-Fi`, `Time` `HH:MM`, right; `Unavailable` whenever state/info is not yet available).
 Avoid glyphs `·`, `×`, `●` unless verified in the font subset.
 
 ## 3. Data layer (implemented)
@@ -191,6 +191,14 @@ no fuel level, range or price. Implemented in `brvd/derived.hpp`.
   to Vgate upon time sync or `8 s` timeout. Observed 2026-12-18 (Linux): `55/55` CTest checks (`46/46` host incl.
   `G7-R16..R19` + `9/9` LVGL 9.4.0 incl. `UX5_bluetooth` & `UX5_lifecycle`) PASS. Unverified in this VM: `esp32p4`
   ESP-IDF v6.1.1 cross-compile and physical iPhone + Vgate hardware handoff.
+- Shared icon-first top status bar (UX5.14, `ui/graphite/status_bar.{hpp,cpp}`, `ui/graphite/assets/status_icons.c`):
+  unifies the 48 px header across all 5 main pages, `GraphiteBluetoothView`, and `GraphiteWifiView`. Left retains
+  `BRVD` • `HONDA BR-V` + `SIMULATED` / `LIVE OBD` source marker; right dynamically packs 5 anti-aliased `18×18`
+  `LV_COLOR_FORMAT_A8` vector icons (`brvd_icon_{ble,ble_off,wifi,wifi_off,clock}`, `1.6 KB` flash, `0 B` RAM) for
+  **BLE**, **Wi-Fi**, and **Time**: active/off BLE & Wi-Fi collapse to icon-only, transitional states add short tags
+  (`PHONE` / `...`), synced time renders clock icon + `HH:MM`, and any item whose state/info is not yet available
+  renders its muted icon + `Unavailable`. Observed 2026-12-18 (Linux): `55/55` CTest checks (`UX5_badges` Dark/Light
+  icon + `Unavailable`/`HH:MM` assertions + bounds/non-overlap across all views) PASS; `esp32p4` build unverified in VM.
 - Observed 2026-12-16 (Linux, ESP-IDF v6.1.1, esp32p4): both profiles configure and **build** — Graphite
   `brvd.bin` 0x14B040 B (35 % of the 2 MB slot free), Drive Focus 0x14F0D0 B; emulator `render` still passes after the one
   format-cast fix in `view.cpp`. Not observed: boot, display, touch, BLE, timing, free internal heap, LVGL pool use

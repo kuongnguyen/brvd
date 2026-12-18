@@ -199,13 +199,56 @@ int main(int argc, char** argv) try {
             }
         }
     } else if (selected == "badges") {
-        // Source/BLE/OBD badges are mandatory on every screen and follow the snapshot source.
+        // Source/BLE/OBD model fields + icon-first top StatusBar (BLE, Wi-Fi, Time) across all states.
         for (bool live : {false, true}) {
             const auto scene = desktop::make_scene(desktop::SceneKind::Normal, live);
             const auto model = gfx::present(scene.snapshot, scene.trip);
             require(std::strcmp(model.source_badge, live ? "LIVE OBD" : "SIMULATED") == 0, "source badge");
             require(std::strcmp(model.ble_badge, live ? "BLE ON" : "BLE OFF") == 0, "ble badge");
             require(std::strcmp(model.obd_badge, live ? "OBD LIVE" : "OBD MOCK") == 0, "obd badge");
+        }
+
+        // 1. Default uninitialized state: all three items show "Unavailable" next to their icons.
+        const auto sim_scene = desktop::make_scene(desktop::SceneKind::Normal, false);
+        show(host, view, sim_scene, gfx::Page::Drive, gfx::Theme::Dark);
+        const auto& bar = view.status_bar();
+        require(std::strcmp(lv_label_get_text(bar.ble_label()), "Unavailable") == 0 &&
+                !lv_obj_has_flag(bar.ble_label(), LV_OBJ_FLAG_HIDDEN), "ble unavailable");
+        require(std::strcmp(lv_label_get_text(bar.wifi_label()), "Unavailable") == 0 &&
+                !lv_obj_has_flag(bar.wifi_label(), LV_OBJ_FLAG_HIDDEN), "wifi unavailable");
+        require(std::strcmp(lv_label_get_text(bar.time_label()), "Unavailable") == 0 &&
+                !lv_obj_has_flag(bar.time_label(), LV_OBJ_FLAG_HIDDEN), "time unavailable");
+        require(view.bounds_ok(), "header all-unavailable bounds");
+
+        // 2. Transitional iPhone time sync + Wi-Fi connecting: compact tags, time still Unavailable.
+        gfx::HeaderStatus hs{};
+        hs.source = "LIVE OBD";
+        hs.source_tone = gfx::Tone::Muted;
+        hs.ble = gfx::LinkIndicator::PhoneSync;
+        hs.wifi = gfx::LinkIndicator::Connecting;
+        hs.time_valid = false;
+        view.set_header_status(hs);
+        host.render();
+        require(std::strcmp(lv_label_get_text(bar.ble_label()), "PHONE") == 0, "ble phone tag");
+        require(std::strcmp(lv_label_get_text(bar.wifi_label()), "...") == 0, "wifi connecting tag");
+        require(std::strcmp(lv_label_get_text(bar.time_label()), "Unavailable") == 0, "time still unavailable");
+        require(view.bounds_ok(), "header transitional bounds");
+
+        // 3. Connected BLE + Off Wi-Fi + Synced clock: BLE & Wi-Fi collapse to icon-only, Time shows HH:MM.
+        hs.source_tone = gfx::Tone::Accent;
+        hs.ble = gfx::LinkIndicator::Connected;
+        hs.wifi = gfx::LinkIndicator::Off;
+        hs.time_valid = gfx::extract_hm("2026-12-18 08:56", hs.time_hm);
+        require(hs.time_valid, "extract_hm YYYY-MM-DD HH:MM");
+        view.set_header_status(hs);
+        for (auto th : {gfx::Theme::Dark, gfx::Theme::Light}) {
+            view.set_theme(th);
+            host.render();
+            require(lv_obj_has_flag(bar.ble_label(), LV_OBJ_FLAG_HIDDEN), "ble connected icon-only");
+            require(lv_obj_has_flag(bar.wifi_label(), LV_OBJ_FLAG_HIDDEN), "wifi off icon-only");
+            require(std::strcmp(lv_label_get_text(bar.time_label()), "08:56") == 0 &&
+                    !lv_obj_has_flag(bar.time_label(), LV_OBJ_FLAG_HIDDEN), "time HH:MM shown");
+            require(view.bounds_ok(), "header connected bounds");
         }
     } else if (selected == "navigation") {
         const auto scene = desktop::make_scene(desktop::SceneKind::Normal, false);

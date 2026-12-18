@@ -239,14 +239,8 @@ void GraphiteWifiView::mount(lv_obj_t* home) {
     lv_obj_add_style(screen_, &st_bg_, 0);
     lv_obj_remove_flag(screen_, LV_OBJ_FLAG_SCROLLABLE);
 
-    // Header: identical 48 px layout and mandatory source badges.
-    box(screen_, 0, 47, 800, 1, &st_line_);
-    text(screen_, "BRVD", &brvd_bold_16, &st_txt_, 16, 14, 52, 20);
-    box(screen_, 68, 20, 8, 8, &st_dot_);
-    text(screen_, "HONDA BR-V", &brvd_bold_14, &st_muted_, 92, 16, 130, 18);
-    source_badge_ = text(screen_, "SIMULATED", &brvd_bold_14, &st_accent_, 400, 16, 140, 18, LV_TEXT_ALIGN_RIGHT);
-    ble_badge_ = text(screen_, "BLE OFF", &brvd_bold_14, &st_muted_, 552, 16, 100, 18, LV_TEXT_ALIGN_RIGHT);
-    obd_badge_ = text(screen_, "OBD MOCK", &brvd_bold_14, &st_muted_, 664, 16, 120, 18, LV_TEXT_ALIGN_RIGHT);
+    // Header: shared 48 px icon-first status bar (BLE, Wi-Fi, Time).
+    header_.build(screen_, theme_);
 
     content_ = lv_obj_create(screen_);
     lv_obj_remove_style_all(content_);
@@ -331,6 +325,7 @@ void GraphiteWifiView::apply_palette() {
     for (auto* style : {&st_bg_, &st_card_, &st_line_, &st_txt_, &st_muted_, &st_accent_, &st_button_, &st_pressed_,
                         &st_checked_, &st_primary_, &st_disabled_, &st_dot_})
         lv_obj_report_style_change(style);
+    header_.set_theme(theme_);
 }
 
 void GraphiteWifiView::set_theme(gfx::Theme theme) {
@@ -341,11 +336,23 @@ void GraphiteWifiView::set_theme(gfx::Theme theme) {
     }
 }
 
-void GraphiteWifiView::set_badges(const char* source, const char* ble, const char* obd) {
+void GraphiteWifiView::set_header_status(const gfx::HeaderStatus& status) {
     if (!screen_) return;
-    caption(source_badge_, source);
-    caption(ble_badge_, ble);
-    caption(obd_badge_, obd);
+    header_.update(status);
+}
+
+void GraphiteWifiView::set_badges(const char* source, const char* ble, const char*) {
+    if (!screen_) return;
+    auto hs = header_.status();
+    hs.source = source ? source : "SIMULATED";
+    if (ble && std::strcmp(ble, "BLE ON") == 0) {
+        hs.ble = gfx::LinkIndicator::Connected;
+    } else if (source && std::strcmp(source, "LIVE OBD") == 0) {
+        hs.ble = gfx::LinkIndicator::Off;
+    } else {
+        hs.ble = gfx::LinkIndicator::Unavailable;
+    }
+    header_.update(hs);
 }
 
 void GraphiteWifiView::open(gfx::Theme theme) {

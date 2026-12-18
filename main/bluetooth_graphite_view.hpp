@@ -5,6 +5,7 @@
 // badges, content area, 60 px bottom bar (Back / Forget saved / primary action), card radius 12.
 // Only compiled in the BRVD_GRAPHITE_FIRMWARE profile (needs the Graphite fonts and theme).
 #include "device_manager.hpp"
+#include "status_bar.hpp"
 #include "theme.hpp"
 #include <lvgl.h>
 
@@ -22,8 +23,9 @@ public:
     void mount(lv_obj_t* home);
     void open(gfx::Theme theme);
     void set_theme(gfx::Theme theme);
-    // Header badges are shared with the main view so every screen keeps the mandatory source markers.
+    void set_header_status(const gfx::HeaderStatus& status);
     void set_badges(const char* source, const char* ble, const char* obd);
+    const gfx::StatusBar& status_bar() const noexcept { return header_; }
     void update(std::uint32_t now);
     bool simulated_mode() const { return manager.simulated(); }
     bool has_saved_peer() const { return manager.has_saved_peer(); }
@@ -53,8 +55,8 @@ private:
     bool phone_was_active_{};
     bool resume_vgate_after_phone_{};
     gfx::Theme theme_{gfx::Theme::Dark};
+    gfx::StatusBar header_{};
     lv_obj_t *home_{}, *screen_{}, *content_{};
-    lv_obj_t *source_badge_{}, *ble_badge_{}, *obd_badge_{};
     lv_obj_t *live_button_{}, *sim_button_{}, *scan_button_{}, *previous_button_{}, *next_button_{};
     lv_obj_t *back_button_{}, *phone_button_{}, *forget_phone_button_{}, *forget_button_{}, *action_button_{};
     lv_obj_t *phone_status_{}, *status_{}, *empty_{}, *range_{}, *saved_{}, *link_{}, *peer_{}, *detail_{};

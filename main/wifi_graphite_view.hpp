@@ -3,6 +3,7 @@
 // Mirrors GraphiteBluetoothView: 48 px header with mandatory source badges, 372 px content area
 // (network list + virtual keyboard overlay for WPA/WPA2/WPA3 password entry), 60 px bottom bar.
 #include "network_manager.hpp"
+#include "status_bar.hpp"
 #include "theme.hpp"
 #include <lvgl.h>
 #include <cstddef>
@@ -21,7 +22,9 @@ public:
     void mount(lv_obj_t* home);
     void open(gfx::Theme theme);
     void set_theme(gfx::Theme theme);
+    void set_header_status(const gfx::HeaderStatus& status);
     void set_badges(const char* source, const char* ble, const char* obd);
+    const gfx::StatusBar& status_bar() const noexcept { return header_; }
     void update(std::uint32_t now);
 
     bool connected() const noexcept { return manager_.enabled() && manager_.state() == Link::Connected; }
@@ -74,8 +77,8 @@ private:
 
     Manager manager_;
     gfx::Theme theme_{gfx::Theme::Dark};
+    gfx::StatusBar header_{};
     lv_obj_t *home_{}, *screen_{}, *content_{}, *keyboard_panel_{};
-    lv_obj_t *source_badge_{}, *ble_badge_{}, *obd_badge_{};
     lv_obj_t *on_button_{}, *off_button_{}, *scan_button_{}, *previous_button_{}, *next_button_{};
     lv_obj_t *back_button_{}, *password_button_{}, *forget_button_{}, *action_button_{};
     lv_obj_t *status_{}, *empty_{}, *range_{}, *saved_{}, *link_{}, *target_{}, *detail_{};
