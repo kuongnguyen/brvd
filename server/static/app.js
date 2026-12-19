@@ -168,8 +168,11 @@
     $('#kpi-dist').textContent = trips.length ? fmt(tot.km, 1) : '--';
     $('#kpi-trips').textContent = `${trips.length} chuyến · ${fmtDur(tot.eng)}`;
     const avgL100 = tot.fuelKm >= 0.5 ? (tot.fuel / tot.fuelKm) * 100 : null;
+    const mafCovPct = tot.km > 0 ? Math.min(100, Math.round((tot.fuelKm / tot.km) * 100)) : 100;
     $('#kpi-l100').textContent = avgL100 !== null ? fmt(avgL100, 1) : '--';
-    $('#kpi-cpk').textContent = avgL100 !== null && tot.km > 0 ? `≈ ${fmt(tot.cost / tot.km)} đ/km · k=${s.fuel_factor_k.toFixed(2)}` : `k = ${s.fuel_factor_k.toFixed(2)}`;
+    $('#kpi-cpk').textContent = avgL100 !== null && tot.km > 0
+      ? `≈ ${fmt((avgL100 / 100) * s.fuel_price_vnd)} đ/km · k=${s.fuel_factor_k.toFixed(2)}${mafCovPct < 80 ? ` (mẫu ${mafCovPct}% km)` : ''}`
+      : `k = ${s.fuel_factor_k.toFixed(2)}`;
     $('#kpi-cost').textContent = tot.fuel > 0 ? fmt(tot.cost) : '--';
     $('#kpi-liters').textContent = tot.fuel > 0 ? `${fmt(tot.fuel, 2)} L · ${fmt(s.fuel_price_vnd)} đ/L` : '--';
     $('#kpi-idle').textContent = trips.length ? fmtDur(tot.idle) : '--';

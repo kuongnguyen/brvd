@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <cinttypes>
+#include <cstring>
 #include <new>
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
@@ -84,11 +85,13 @@ struct Firmware {
     bool offline_timing{};
     std::array<brvd::TripRecord, 8> pending{};  // records the storage refused (USB PC mode); retried every 5 s
     std::size_t pending_count{};
-    // Manual Health / Storage log status auto-clear timers.
-    bool health_status_shown{};
-    std::uint32_t health_status_at{};
+    // Storage log status auto-clear timer + cached last valid H1 health snapshot.
     bool storage_status_shown{};
     std::uint32_t storage_status_at{};
+    char last_h1_line[brvd::gfx::kHealthLogLineMax]{};
+    std::size_t last_h1_len{};
+    bool has_last_h1{};
+    std::uint32_t last_h1_saved_trip_id{};
     bool phone_sync_was_active{};
 };
 
@@ -389,9 +392,47 @@ void update_view(Firmware& state) {
              state.model.rpm.text.data(), state.model.coolant.text.data(), state.model.voltage.text.data());
 }
 
+bool has_valid_health(const brvd::gfx::Model& m) {
+    return m.mil.current || m.dtc.current || m.ready_summary.current || m.ltft.current;
+}
+
+void cache_health_snapshot(Firmware& state, std::uint32_t now) {
+    if (!state.live_mode || !state.poller.ecu_online() || !has_valid_health(state.model)) return;
+    char buf[brvd::gfx::kHealthLogLineMax];
+    const auto len = brvd::gfx::format_health_log(state.model, now / 1000, buf, sizeof buf);
+    if (len > 0) {
+        std::memcpy(state.last_h1_line, buf, len + 1);
+        state.last_h1_len = len;
+        state.has_last_h1 = true;
+    }
+}
+
+bool save_health_snapshot(Firmware& state, std::uint32_t now, const char* reason) {
+    cache_health_snapshot(state, now);
+    const char* data = nullptr;
+    std::size_t len = 0;
+    char live_buf[brvd::gfx::kHealthLogLineMax];
+    if (state.live_mode && state.poller.ecu_online() && has_valid_health(state.model)) {
+        len = brvd::gfx::format_health_log(state.model, now / 1000, live_buf, sizeof live_buf);
+        data = live_buf;
+    } else if (state.has_last_h1 && state.last_h1_len > 0) {
+        data = state.last_h1_line;
+        len = state.last_h1_len;
+    } else {
+        return false;
+    }
+    const bool ok = len > 0 && brvd::log::health_log_append(
+        brvd::gfx::kHealthLogHeader, data, static_cast<unsigned>(len));
+    if (ok) {
+        ESP_LOGI(kTag, "Health H1 saved (%s)", reason);
+    }
+    return ok;
+}
+
 void update_live_view(Firmware& state, std::uint32_t now, bool log_now) {
     const auto snapshot = state.poller.snapshot();
     render_snapshot(state, snapshot, false);
+    cache_health_snapshot(state, now);
     if (log_now || now - state.last_live_log >= 1000) {
         state.last_live_log = now;
         const auto& m = state.model;
@@ -466,13 +507,7 @@ void journey_end_trip(Firmware& state) {
             journey_persist(state, record);
             ESP_LOGI(kTag, "Journey saved id=%" PRIu32 " km=%.1f engine_s=%" PRIu32, record.id,
                      record.distance_km(), record.engine_s);
-            // Auto-Health H1 snapshot at end of every qualifying LIVE trip.
-            char hline[brvd::gfx::kHealthLogLineMax];
-            const auto hlen = brvd::gfx::format_health_log(state.model, ticks() / 1000, hline, sizeof hline);
-            if (hlen > 0 && brvd::log::health_log_append(
-                    brvd::gfx::kHealthLogHeader, hline, static_cast<unsigned>(hlen))) {
-                ESP_LOGI(kTag, "Auto-Health H1 snapshot saved for trip id=%" PRIu32, record.id);
-            }
+            (void)save_health_snapshot(state, ticks(), "trip_end");
             brvd::sync::notify_data_ready();
         }
     }
@@ -501,7 +536,12 @@ void journey_tick(Firmware& state, std::uint32_t now) {
             state.last_checkpoint = now;
             if (!state.trip_id) state.trip_id = state.history->next_id();
             const auto record = brvd::make_record(state.trip_id, state.trip.summary());
-            if (brvd::record_qualifies(record)) journey_persist(state, record);   // file only; history gets the final record
+            if (brvd::record_qualifies(record)) {
+                journey_persist(state, record);   // file only; history gets the final record
+                if (state.last_h1_saved_trip_id != state.trip_id && save_health_snapshot(state, now, "checkpoint")) {
+                    state.last_h1_saved_trip_id = state.trip_id;
+                }
+            }
         }
     } else if (!state.offline_timing) {
         state.offline_timing = true; state.offline_since = now;
@@ -619,25 +659,6 @@ extern "C" void app_main() {
     state->view->on_ota_update([](void*) {
         brvd::sync::trigger_ota();
     }, state);
-    state->view->on_health_save([](void* context) {
-        auto* firmware = static_cast<Firmware*>(context);
-        const auto now = ticks();
-        firmware->last_activity_ms = now;
-        char line[brvd::gfx::kHealthLogLineMax];
-        const auto len = brvd::gfx::format_health_log(firmware->model, now / 1000, line, sizeof line);
-        const bool ok = len > 0 && brvd::log::health_log_append(
-            brvd::gfx::kHealthLogHeader, line, static_cast<unsigned>(len));
-        if (ok) {
-            firmware->view->set_health_save_status("SAVED", brvd::gfx::Tone::Accent);
-            ESP_LOGI(kTag, "Health log saved to /logs/health.csv");
-        } else {
-            const char* err = brvd::log::state() == brvd::log::StorageState::UsbMounted ? "USB BUSY" : "NO STORAGE";
-            firmware->view->set_health_save_status(err, brvd::gfx::Tone::Warn);
-            ESP_LOGW(kTag, "Health log save failed (%s)", err);
-        }
-        firmware->health_status_shown = true;
-        firmware->health_status_at = now;
-    }, state);
     state->view->on_storage_save([](void* context) {
         auto* firmware = static_cast<Firmware*>(context);
         const auto now = ticks();
@@ -654,18 +675,23 @@ extern "C" void app_main() {
             firmware->sleep_dirty = false;
             save_sleep_minutes(firmware->sleep_minutes);
         }
+        bool trip_saved = false;
         if (firmware->live_mode && firmware->journeys_ready && firmware->history) {
             if (!firmware->trip_id) firmware->trip_id = firmware->history->next_id();
             const auto record = brvd::make_record(firmware->trip_id, firmware->trip.summary());
             if (brvd::record_qualifies(record) && firmware->history->upsert(record)) {
                 journey_persist(*firmware, record);
                 firmware->view->refresh_journeys();
+                trip_saved = true;
             }
         }
-        ESP_LOGI(kTag, "Manual pre-poweroff log save requested");
+        const bool health_saved = save_health_snapshot(*firmware, now, "settings_save");
+        if (health_saved && firmware->trip_id) firmware->last_h1_saved_trip_id = firmware->trip_id;
+        ESP_LOGI(kTag, "Unified SAVE LOG requested (j1=%d h1=%d)", trip_saved ? 1 : 0, health_saved ? 1 : 0);
         const bool ok = brvd::log::save_now();
         if (ok) {
             firmware->view->set_storage_text("SAVED", brvd::gfx::Tone::Accent);
+            brvd::sync::notify_data_ready();
         } else {
             const char* err = brvd::log::state() == brvd::log::StorageState::UsbMounted ? "USB BUSY" : "NO STORAGE";
             firmware->view->set_storage_text(err, brvd::gfx::Tone::Warn);
@@ -778,10 +804,6 @@ extern "C" void app_main() {
         if (state->sleep_dirty && now - state->sleep_changed_at >= kAlertFlushMs) {
             state->sleep_dirty = false;
             save_sleep_minutes(state->sleep_minutes);
-        }
-        if (state->health_status_shown && now - state->health_status_at >= 3000) {
-            state->health_status_shown = false;
-            state->view->set_health_save_status("");
         }
         if (state->storage_status_shown && now - state->storage_status_at >= 3000) {
             state->storage_status_shown = false;
