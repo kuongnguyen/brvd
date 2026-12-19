@@ -1,0 +1,1 @@
+"""BRVD Web Console package."""

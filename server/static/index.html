@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>BRVD — Graphite Automotive Web Console</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Chuyển tới nội dung chính</a>
+
+  <!-- ==================== LOGIN VIEW ==================== -->
+  <div id="login-view" class="login-wrap" hidden>
+    <div class="gfx-card gfx-card-hero login-card">
+      <div>
+        <div class="brand-row">
+          <h1 class="brand-title"><span>BRVD</span><span class="gfx-brand-dot" aria-hidden="true"></span></h1>
+          <span class="brand-model">HONDA BR-V</span>
+        </div>
+        <p class="header-sub">Web Console quản trị dữ liệu &amp; Firmware OTA trên <code>mayhome</code> (cổng 2205).</p>
+      </div>
+      <form id="login-form" class="stack-md">
+        <div class="stack-sm">
+          <label for="login-password" class="gfx-micro-label">Mật khẩu quản trị</label>
+          <input id="login-password" type="password" autocomplete="current-password" required class="gfx-input" placeholder="Nhập BRVD_ADMIN_PASSWORD" />
+        </div>
+        <p id="login-error" class="text-xs gfx-danger" hidden></p>
+        <button type="submit" class="gfx-btn gfx-btn-primary w-full">Đăng nhập</button>
+      </form>
+      <p class="text-xs gfx-muted">Lần chạy đầu: xem mật khẩu trong <code>/var/lib/brvd-console/.admin_password</code>.</p>
+    </div>
+  </div>
+
+  <!-- ==================== CONSOLE APP ==================== -->
+  <div id="app-view" hidden>
+    <header class="gfx-header">
+      <div class="container">
+        <div class="header-top">
+          <div>
+            <div class="brand-row">
+              <h1 class="brand-title"><span>BRVD</span><span class="gfx-brand-dot" aria-hidden="true"></span></h1>
+              <span class="brand-model">HONDA BR-V</span>
+              <span class="gfx-pill gfx-pill-accent">brvd.cuong.win</span>
+            </div>
+            <p class="header-sub">
+              Server <code>mayhome</code> · LAN ưu tiên <code class="gfx-accent">http://192.168.1.11:2205</code> · SQLite WAL
+            </p>
+          </div>
+          <div class="header-actions">
+            <span id="hdr-sync-pill" class="gfx-pill">
+              <span class="gfx-brand-dot" aria-hidden="true"></span>
+              <span id="hdr-sync-text">Chưa đồng bộ</span>
+            </span>
+            <span id="hdr-fw-pill" class="gfx-pill gfx-num">FW --</span>
+            <div class="theme-switch" role="group" aria-label="Chế độ màu">
+              <button type="button" data-theme-opt="dark" aria-pressed="true">Dark</button>
+              <button type="button" data-theme-opt="light" aria-pressed="false">Light</button>
+              <button type="button" data-theme-opt="auto" aria-pressed="false">Auto</button>
+            </div>
+            <button type="button" id="btn-refresh" class="gfx-btn">Làm mới</button>
+            <button type="button" id="btn-logout" class="gfx-btn gfx-btn-ghost">Thoát</button>
+          </div>
+        </div>
+
+        <div class="gfx-tablist" role="tablist" aria-label="Phân hệ quản trị BRVD">
+          <button type="button" role="tab" id="tab-btn-overview" aria-selected="true" aria-controls="panel-overview" tabindex="0" class="gfx-tab">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+            <span>Tổng quan</span>
+          </button>
+          <button type="button" role="tab" id="tab-btn-journeys" aria-selected="false" aria-controls="panel-journeys" tabindex="-1" class="gfx-tab">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>
+            <span>Hành trình</span>
+          </button>
+          <button type="button" role="tab" id="tab-btn-fuel" aria-selected="false" aria-controls="panel-fuel" tabindex="-1" class="gfx-tab">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M3 22h12"/><path d="M4 9h10"/><path d="M14 22V4a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v18"/></svg>
+            <span>Nhiên liệu &amp; Chi phí</span>
+          </button>
+          <button type="button" role="tab" id="tab-btn-health" aria-selected="false" aria-controls="panel-health" tabindex="-1" class="gfx-tab">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M3 12h4l2-6 4 12 2-6h6"/></svg>
+            <span>Sức khỏe xe</span>
+          </button>
+          <button type="button" role="tab" id="tab-btn-sync" aria-selected="false" aria-controls="panel-sync" tabindex="-1" class="gfx-tab">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
+            <span>Đồng bộ &amp; Hộp đen</span>
+          </button>
+          <button type="button" role="tab" id="tab-btn-ota" aria-selected="false" aria-controls="panel-ota" tabindex="-1" class="gfx-tab">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span>Firmware OTA</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div id="toast" class="gfx-toast" role="status" aria-live="polite" hidden></div>
+
+    <main id="main-content" class="container">
+      <!-- PANEL 1: OVERVIEW -->
+      <section id="panel-overview" role="tabpanel" aria-labelledby="tab-btn-overview">
+        <div class="panel-inner">
+          <div class="grid-3">
+            <article class="gfx-card gfx-card-hero span-2">
+              <div class="hero-grid">
+                <div style="width: 176px; height: 162px; margin-inline: auto;">
+                  <svg id="overview-dial-svg" viewBox="0 0 200 185" width="176" height="162" role="img" aria-label="Điểm sức khỏe động cơ">
+                    <path d="M 43.43 146.57 A 80 80 0 1 1 156.57 146.57" fill="none" stroke="var(--gfx-line)" stroke-width="12" stroke-linecap="round" />
+                    <path d="M 33.53 156.47 A 94 94 0 1 1 166.47 156.47" fill="none" stroke="var(--gfx-line)" stroke-width="1.5" stroke-dasharray="2 10" />
+                    <path id="overview-dial-arc" d="M 43.43 146.57 A 80 80 0 1 1 156.57 146.57" fill="none" stroke="var(--gfx-accent)" stroke-width="12" stroke-linecap="round" stroke-dasharray="376.99" stroke-dashoffset="376.99" />
+                    <text x="100" y="64" text-anchor="middle" fill="var(--gfx-muted)" font-size="12" font-weight="700" letter-spacing="0.08em">HEALTH</text>
+                    <text id="overview-dial-num" x="100" y="114" text-anchor="middle" fill="var(--gfx-text)" font-size="48" font-weight="800" class="gfx-num">--</text>
+                    <text x="100" y="138" text-anchor="middle" fill="var(--gfx-muted)" font-size="12" font-weight="600">/ 100 ĐIỂM</text>
+                  </svg>
+                </div>
+                <div class="stack-md">
+                  <div class="flex-between">
+                    <div>
+                      <p class="gfx-micro-label">Trạng thái sức khỏe · H1 Auto-Snapshot</p>
+                      <h2 id="ov-health-title" class="text-lg font-extra">--</h2>
+                    </div>
+                    <span id="ov-health-badge" class="gfx-pill">--</span>
+                  </div>
+                  <p id="ov-health-desc" class="text-sm gfx-muted">Đang tải dữ liệu từ server...</p>
+                  <div class="grid-2 grid-sm-4 gfx-num">
+                    <div class="gfx-surface"><span class="gfx-micro-label" style="display:block;">MIL</span><strong id="ov-mil">--</strong></div>
+                    <div class="gfx-surface"><span class="gfx-micro-label" style="display:block;">LTFT B1</span><strong id="ov-ltft">--</strong></div>
+                    <div class="gfx-surface"><span class="gfx-micro-label" style="display:block;">STFT B1</span><strong id="ov-stft">--</strong></div>
+                    <div class="gfx-surface"><span class="gfx-micro-label" style="display:block;">Readiness</span><strong id="ov-ready">--</strong></div>
+                  </div>
+                </div>
+              </div>
+            </article>
+
+            <article class="gfx-card stack-md">
+              <div class="flex-between">
+                <div>
+                  <p class="gfx-micro-label">ODO cộng dồn thông minh</p>
+                  <p class="text-xs gfx-muted">Tự cộng từ <code>distance_m</code></p>
+                </div>
+                <button type="button" id="btn-toggle-odo" class="gfx-btn">Sửa gốc</button>
+              </div>
+              <div>
+                <span id="ov-odo" class="kpi-val gfx-num" style="font-size:36px;">--</span>
+                <span class="gfx-unit"> km</span>
+              </div>
+              <form id="base-odo-form" class="flex-row" hidden>
+                <label for="input-base-odo" class="sr-only">ODO gốc (km)</label>
+                <input id="input-base-odo" type="number" min="0" step="1" class="gfx-input gfx-num" style="flex:1;" />
+                <button type="submit" class="gfx-btn gfx-btn-primary">Lưu</button>
+              </form>
+              <div class="flex-between divider-top text-xs gfx-muted gfx-num">
+                <span>Gốc: <strong id="ov-base-odo">--</strong></span>
+                <span>BRVD cộng: <strong id="ov-brvd-km" class="gfx-accent">--</strong></span>
+              </div>
+            </article>
+          </div>
+
+          <div class="grid-4">
+            <article class="gfx-card stack-sm">
+              <div class="flex-between"><span class="gfx-micro-label">Quãng đường đã ghi</span><span class="gfx-unit">km</span></div>
+              <p id="kpi-dist" class="kpi-val gfx-num">--</p>
+              <p id="kpi-trips" class="text-xs gfx-muted gfx-num">--</p>
+            </article>
+            <article class="gfx-card stack-sm">
+              <div class="flex-between"><span class="gfx-micro-label">Tiêu hao thực tế</span><span class="gfx-unit">L/100km</span></div>
+              <p id="kpi-l100" class="kpi-val gfx-num gfx-accent">--</p>
+              <p id="kpi-cpk" class="text-xs gfx-muted gfx-num">--</p>
+            </article>
+            <article class="gfx-card stack-sm">
+              <div class="flex-between"><span class="gfx-micro-label">Chi phí xăng ước tính</span><span class="gfx-unit">VNĐ</span></div>
+              <p id="kpi-cost" class="kpi-val gfx-num">--</p>
+              <p id="kpi-liters" class="text-xs gfx-muted gfx-num">--</p>
+            </article>
+            <article class="gfx-card stack-sm">
+              <div class="flex-between"><span class="gfx-micro-label">Kẹt xe / Đứng chờ</span><span class="gfx-unit">giờ</span></div>
+              <p id="kpi-idle" class="kpi-val gfx-num gfx-warn">--</p>
+              <p id="kpi-idle-sub" class="text-xs gfx-muted gfx-num">--</p>
+            </article>
+          </div>
+
+          <div class="grid-3">
+            <article class="gfx-card span-2 stack-md">
+              <div class="flex-between">
+                <div>
+                  <h3 class="text-base font-bold">10 chuyến đi gần nhất</h3>
+                  <p class="text-xs gfx-muted">Nhấn vào cột để mở chi tiết chuyến đi</p>
+                </div>
+                <span class="text-xs gfx-muted">Đơn vị: km</span>
+              </div>
+              <div id="ov-chart" class="overflow-x"></div>
+            </article>
+            <article class="gfx-card stack-md">
+              <div>
+                <h3 class="text-base font-bold">Nhắc bảo dưỡng</h3>
+                <p class="text-xs gfx-muted">Tự trừ km theo ODO cộng dồn</p>
+              </div>
+              <div id="ov-maint" class="stack-md"></div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- PANEL 2: JOURNEYS -->
+      <section id="panel-journeys" role="tabpanel" aria-labelledby="tab-btn-journeys" hidden="until-found">
+        <div class="panel-inner">
+          <div class="flex-between">
+            <div>
+              <h2 class="text-lg font-extra">Nhật ký hành trình</h2>
+              <p class="text-xs gfx-muted">Đồng bộ tự động từ <code>/logs/journeys.csv</code> (<code>J1</code>).</p>
+            </div>
+            <div class="flex-row" role="group" aria-label="Lọc loại hành trình">
+              <button type="button" data-filter="all" aria-pressed="true" class="gfx-filter-btn">Tất cả</button>
+              <button type="button" data-filter="city" aria-pressed="false" class="gfx-filter-btn">Đô thị / Kẹt xe</button>
+              <button type="button" data-filter="highway" aria-pressed="false" class="gfx-filter-btn">Đường trường</button>
+              <button type="button" data-filter="eco" aria-pressed="false" class="gfx-filter-btn">Lái êm</button>
+            </div>
+          </div>
+          <div class="grid-3">
+            <div id="trip-list" class="span-2 stack-sm"></div>
+            <aside id="trip-detail" class="gfx-card hide-below-lg sticky-lg stack-md" aria-label="Chi tiết chuyến đi"></aside>
+          </div>
+        </div>
+      </section>
+
+      <!-- PANEL 3: FUEL -->
+      <section id="panel-fuel" role="tabpanel" aria-labelledby="tab-btn-fuel" hidden="until-found">
+        <div class="panel-inner">
+          <div class="grid-5">
+            <article class="gfx-card span-3 stack-md">
+              <div>
+                <h2 class="text-lg font-extra">Đối soát hóa đơn đổ xăng (Full-to-Full)</h2>
+                <p class="text-xs gfx-muted">Nhập số lít thực tế tại cây xăng để tự hiệu chỉnh hệ số <strong>k</strong> cho Honda BR-V.</p>
+              </div>
+              <form id="fillup-form" class="stack-md">
+                <div class="grid-2">
+                  <div class="stack-sm"><label for="fu-date" class="gfx-micro-label">Ngày đổ</label><input id="fu-date" type="date" required class="gfx-input" /></div>
+                  <div class="stack-sm"><label for="fu-odo" class="gfx-micro-label">ODO trên taplo (km)</label><input id="fu-odo" type="number" step="1" min="0" required class="gfx-input gfx-num" /></div>
+                  <div class="stack-sm"><label for="fu-km" class="gfx-micro-label">Quãng đường kỳ đổ (km)</label><input id="fu-km" type="number" step="0.1" min="1" required class="gfx-input gfx-num" /></div>
+                  <div class="stack-sm"><label for="fu-price" class="gfx-micro-label">Đơn giá (VNĐ/L)</label><input id="fu-price" type="number" step="100" min="1000" required class="gfx-input gfx-num" value="21000" /></div>
+                  <div class="stack-sm"><label for="fu-actual" class="gfx-micro-label">Thực đổ cây xăng (L)</label><input id="fu-actual" type="number" step="0.01" min="0.1" required class="gfx-input gfx-num" /></div>
+                  <div class="stack-sm"><label for="fu-maf" class="gfx-micro-label">MAF ước tính BRVD (L)</label><input id="fu-maf" type="number" step="0.01" min="0.1" required class="gfx-input gfx-num" /></div>
+                </div>
+                <label class="flex-row text-xs"><input id="fu-apply" type="checkbox" checked /> <span>Áp dụng hệ số <strong>k</strong> mới cho toàn bộ biểu đồ</span></label>
+                <button type="submit" class="gfx-btn gfx-btn-primary">Lưu đối soát vào SQLite</button>
+              </form>
+            </article>
+            <article class="gfx-card gfx-card-hero span-2 stack-md">
+              <p class="gfx-micro-label">Hệ số hiện tại đang áp dụng</p>
+              <div class="gfx-surface" style="text-align:center;">
+                <p class="gfx-micro-label">Hệ số k</p>
+                <p id="fuel-k-cur" class="kpi-val gfx-num gfx-accent" style="font-size:44px;">1.00</p>
+                <p id="fuel-price-cur" class="text-xs gfx-muted gfx-num">21,000 đ/L</p>
+              </div>
+              <p class="text-xs gfx-muted">Công thức: <code>k = thực_đổ_L / MAF_L</code>. Chỉ cần 2–3 bình đầy là sai số còn ±1–2%.</p>
+            </article>
+          </div>
+
+          <article class="gfx-card">
+            <div tabindex="0" role="region" aria-labelledby="fuel-cap" class="table-region">
+              <table class="gfx-table">
+                <caption id="fuel-cap">Lịch sử đổ xăng (SQLite · fuel_fillups)</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Ngày đổ</th>
+                    <th scope="col" class="text-right">ODO</th>
+                    <th scope="col" class="text-right">Quãng đường</th>
+                    <th scope="col" class="text-right">Thực / MAF</th>
+                    <th scope="col" class="text-right">Hệ số k</th>
+                    <th scope="col" class="text-right">Tiêu hao</th>
+                    <th scope="col" class="text-right">Thành tiền</th>
+                  </tr>
+                </thead>
+                <tbody id="fuel-tbody"></tbody>
+              </table>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- PANEL 4: HEALTH -->
+      <section id="panel-health" role="tabpanel" aria-labelledby="tab-btn-health" hidden="until-found">
+        <div class="panel-inner">
+          <article id="health-verdict" class="gfx-card stack-md"></article>
+          <div class="grid-3">
+            <article class="gfx-card span-2 stack-md">
+              <h3 class="text-base font-bold">Lịch sử bản chụp H1</h3>
+              <div tabindex="0" role="region" aria-labelledby="health-cap" class="table-region">
+                <table class="gfx-table">
+                  <caption id="health-cap">Các bản chụp sức khỏe gần nhất (/logs/health.csv)</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Thời điểm</th>
+                      <th scope="col">MIL</th>
+                      <th scope="col">DTC</th>
+                      <th scope="col">Readiness</th>
+                      <th scope="col" class="text-right">LTFT</th>
+                      <th scope="col" class="text-right">STFT</th>
+                    </tr>
+                  </thead>
+                  <tbody id="health-tbody"></tbody>
+                </table>
+              </div>
+            </article>
+            <article class="gfx-card stack-md">
+              <p class="gfx-micro-label">Readiness (Mode 01, Read Only)</p>
+              <h3 class="text-base font-bold">Sẵn sàng đăng kiểm</h3>
+              <p id="hl-ready-explain" class="text-xs gfx-muted"></p>
+              <div class="grid-2 text-xs gfx-num">
+                <div class="gfx-surface"><span class="gfx-micro-label" style="display:block;">Dist / Clear</span><strong id="hl-dist-clear">--</strong></div>
+                <div class="gfx-surface"><span class="gfx-micro-label" style="display:block;">Warm-ups</span><strong id="hl-warmups">--</strong></div>
+                <div class="gfx-surface"><span class="gfx-micro-label" style="display:block;">MIL</span><strong id="hl-mil">--</strong></div>
+                <div class="gfx-surface"><span class="gfx-micro-label" style="display:block;">Fuel Sys</span><strong id="hl-fuelsys">--</strong></div>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- PANEL 5: SYNC & LOGS -->
+      <section id="panel-sync" role="tabpanel" aria-labelledby="tab-btn-sync" hidden="until-found">
+        <div class="panel-inner">
+          <div class="grid-3">
+            <article class="gfx-card span-2 stack-md">
+              <div class="flex-between">
+                <div>
+                  <h2 class="text-base font-extra">Hạ tầng đồng bộ trên <code>mayhome</code></h2>
+                  <p class="text-xs gfx-muted"><code>brvd-console.service</code> · cổng <code>2205</code> · SQLite WAL</p>
+                </div>
+                <span class="gfx-pill gfx-pill-accent">ONLINE</span>
+              </div>
+              <div class="grid-2 text-xs">
+                <div class="gfx-surface stack-sm">
+                  <span class="gfx-micro-label">Ưu tiên LAN → Fallback Tunnel</span>
+                  <strong class="font-mono gfx-accent">http://192.168.1.11:2205</strong>
+                  <span class="gfx-muted">Fallback: <code>https://brvd.cuong.win/api/v1/ingest</code></span>
+                </div>
+                <div class="gfx-surface stack-sm">
+                  <span class="gfx-micro-label">SQLite WAL (brvd.db)</span>
+                  <strong id="sync-db-size" class="font-mono">--</strong>
+                  <span id="sync-counts" class="gfx-muted gfx-num">--</span>
+                </div>
+                <div class="gfx-surface stack-sm">
+                  <span class="gfx-micro-label">X-BRVD-Token (NVS brvd_sync)</span>
+                  <div class="flex-between">
+                    <code id="sync-token" class="font-mono font-bold">--</code>
+                    <button type="button" id="btn-reveal-token" class="gfx-btn">Hiện</button>
+                  </div>
+                </div>
+                <div class="gfx-surface stack-sm">
+                  <span class="gfx-micro-label">Con trỏ đồng bộ (Idempotent)</span>
+                  <strong id="sync-cursor" class="font-mono gfx-num">--</strong>
+                  <span id="sync-last-at" class="gfx-muted">--</span>
+                </div>
+              </div>
+            </article>
+
+            <article class="gfx-card stack-md">
+              <div>
+                <h3 class="text-base font-bold">Chính sách tải <code>vgate_*.log</code></h3>
+                <p class="text-xs gfx-muted">Áp dụng ngay cho lần sync kế tiếp.</p>
+              </div>
+              <fieldset class="stack-sm" style="border:0; padding:0; margin:0;">
+                <legend class="sr-only">Chính sách tải log Vgate</legend>
+                <label class="gfx-choice-card text-xs"><input type="radio" name="logpolicy" value="off" /><span><strong>Tắt</strong><br /><span class="gfx-muted">Chỉ gửi Journeys &amp; Health</span></span></label>
+                <label class="gfx-choice-card text-xs"><input type="radio" name="logpolicy" value="errors" /><span><strong>Chỉ khi có lỗi (Khuyến nghị)</strong><br /><span class="gfx-muted">ERR / FAIL / timeout</span></span></label>
+                <label class="gfx-choice-card text-xs"><input type="radio" name="logpolicy" value="always" /><span><strong>Luôn tải file mới</strong><br /><span class="gfx-muted">Lưu trữ dài hạn trên mayhome</span></span></label>
+              </fieldset>
+            </article>
+          </div>
+
+          <article class="gfx-card stack-md">
+            <div class="flex-between">
+              <div class="flex-row">
+                <h3 class="text-base font-bold">Xem log hộp đen</h3>
+                <select id="log-select" class="gfx-input" style="width:auto;" aria-label="Chọn file log"></select>
+              </div>
+              <input id="log-search" type="search" class="gfx-input" style="width:240px;" placeholder="Lọc từ khóa..." aria-label="Lọc từ khóa trong log" />
+            </div>
+            <div id="log-viewer" class="gfx-terminal" role="log">Chưa có log kỹ thuật nào được tải lên.</div>
+          </article>
+        </div>
+      </section>
+
+      <!-- PANEL 6: FIRMWARE OTA -->
+      <section id="panel-ota" role="tabpanel" aria-labelledby="tab-btn-ota" hidden="until-found">
+        <div class="panel-inner">
+          <article class="gfx-card stack-md">
+            <div class="flex-between">
+              <div>
+                <h2 class="text-base font-extra">Sơ đồ Flash 16 MB (Phương án A — Dual-Bank OTA)</h2>
+                <p class="text-xs gfx-muted"><code>CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y</code> · Tự rollback nếu bản mới lỗi khi khởi động</p>
+              </div>
+              <span id="ota-running-pill" class="gfx-pill gfx-pill-accent gfx-num">Thiết bị: --</span>
+            </div>
+            <div class="flash-bar" role="img" aria-label="Phân vùng Flash 16 MB: ota_0 3M, ota_1 3M, brvd_log 6M, dự phòng 3.88M">
+              <div class="flash-seg" style="width:2.5%; background:var(--gfx-line);"></div>
+              <div id="slot-ota0" class="flash-seg" style="width:18.75%; background:var(--gfx-accent); color:var(--gfx-accent-ink);">ota_0 (3M)</div>
+              <div id="slot-ota1" class="flash-seg" style="width:18.75%; background:var(--gfx-elevated); color:var(--gfx-muted);">ota_1 (3M)</div>
+              <div class="flash-seg" style="width:1.5%; background:var(--gfx-warn);"></div>
+              <div class="flash-seg" style="width:37.5%; background:var(--gfx-accent-soft);">brvd_log (6M · FATFS)</div>
+              <div class="flash-seg" style="width:21%; background:var(--gfx-bg); color:var(--gfx-muted);">Dự phòng 3.88M</div>
+            </div>
+            <div class="flex-row text-xs font-mono gfx-muted">
+              <span>nvs/phy: 0x9000 (28 KB)</span>
+              <span>ota_0: 0x10000 (3M)</span>
+              <span>ota_1: 0x310000 (3M)</span>
+              <span>otadata: 0x610000 (8 KB)</span>
+              <span>brvd_log: 0x620000 (6M)</span>
+            </div>
+          </article>
+
+          <div class="grid-5">
+            <article class="gfx-card span-3 stack-md">
+              <div>
+                <h3 class="text-base font-bold">Chế độ kích hoạt OTA</h3>
+                <p class="text-xs gfx-muted">Luôn chốt đồng bộ log trước khi nạp, và chỉ nạp khi xe đỗ (<code>speed == 0</code>) &amp; rút cáp <code>USB3</code>.</p>
+              </div>
+              <fieldset class="stack-sm" style="border:0; padding:0; margin:0;">
+                <legend class="sr-only">Chọn chế độ kích hoạt OTA</legend>
+                <label class="gfx-choice-card text-xs">
+                  <input type="radio" name="otamode" value="confirm" />
+                  <span><strong class="text-sm">Chờ xác nhận trên màn hình xe (<code>confirm</code>)</strong><br /><span class="gfx-muted">BRVD hiện nút UPDATE trong Settings để chủ xe bấm xác nhận.</span></span>
+                </label>
+                <label class="gfx-choice-card text-xs">
+                  <input type="radio" name="otamode" value="auto_push" />
+                  <span><strong class="text-sm">Tự động đẩy khi xe đỗ (<code>auto_push</code>)</strong><br /><span class="gfx-muted">Xe về nhà bắt Wi-Fi, sync xong log là tự tải qua LAN <code>192.168.1.11:2205</code> và reboot.</span></span>
+                </label>
+              </fieldset>
+            </article>
+
+            <article class="gfx-card span-2 stack-md">
+              <div>
+                <h3 class="text-base font-bold">Phát hành firmware mới</h3>
+                <p class="text-xs gfx-muted">Upload file <code>build-ux5/brvd.bin</code> (&lt; 3 MB). Server tự xác minh <code>esp_app_desc_t</code> và SHA-256.</p>
+              </div>
+              <button type="button" id="btn-open-ota" class="gfx-btn gfx-btn-primary w-full">Upload brvd.bin mới</button>
+              <div class="gfx-surface text-xs stack-sm">
+                <span class="gfx-micro-label">Sự kiện OTA gần nhất</span>
+                <p id="ota-last-event" class="font-mono gfx-muted">Chưa có sự kiện OTA.</p>
+              </div>
+            </article>
+          </div>
+
+          <article class="gfx-card">
+            <div tabindex="0" role="region" aria-labelledby="ota-cap" class="table-region">
+              <table class="gfx-table">
+                <caption id="ota-cap">Danh sách bản phát hành Firmware trên mayhome (ESP32-P4 only)</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Phiên bản</th>
+                    <th scope="col">IDF</th>
+                    <th scope="col" class="text-right">Kích thước</th>
+                    <th scope="col">SHA-256</th>
+                    <th scope="col">Trạng thái</th>
+                    <th scope="col" class="text-right">Hành động</th>
+                  </tr>
+                </thead>
+                <tbody id="ota-tbody"></tbody>
+              </table>
+            </div>
+          </article>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- DIALOG: TRIP EDITOR -->
+  <dialog id="dialog-trip" class="gfx-dialog" closedby="any" aria-labelledby="trip-dlg-title">
+    <div style="padding:20px;" class="stack-md">
+      <div class="flex-between divider-bottom">
+        <div>
+          <p id="trip-dlg-meta" class="gfx-micro-label">Chuyến #--</p>
+          <h2 id="trip-dlg-title" class="text-lg font-extra">Chi tiết &amp; ghi chú</h2>
+        </div>
+        <button type="button" data-close="dialog-trip" class="gfx-btn gfx-btn-ghost" aria-label="Đóng">✕</button>
+      </div>
+      <div id="trip-dlg-stats" class="grid-2 grid-sm-4 text-xs gfx-num"></div>
+      <form id="trip-edit-form" class="stack-md">
+        <div class="stack-sm"><label for="trip-name" class="gfx-micro-label">Tên chuyến đi</label><input id="trip-name" type="text" maxlength="80" class="gfx-input" /></div>
+        <div class="stack-sm"><label for="trip-note" class="gfx-micro-label">Ghi chú</label><textarea id="trip-note" rows="3" maxlength="240" class="gfx-input"></textarea></div>
+        <div class="flex-row" style="justify-content:flex-end;">
+          <button type="button" data-close="dialog-trip" class="gfx-btn">Hủy</button>
+          <button type="submit" class="gfx-btn gfx-btn-primary">Lưu thay đổi</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- DIALOG: OTA UPLOAD -->
+  <dialog id="dialog-ota" class="gfx-dialog" closedby="any" aria-labelledby="ota-dlg-title">
+    <div style="padding:20px;" class="stack-md">
+      <div class="flex-between divider-bottom">
+        <div>
+          <p class="gfx-micro-label">Dual-Bank OTA · ESP32-P4</p>
+          <h2 id="ota-dlg-title" class="text-lg font-extra">Upload Firmware brvd.bin</h2>
+        </div>
+        <button type="button" data-close="dialog-ota" class="gfx-btn gfx-btn-ghost" aria-label="Đóng">✕</button>
+      </div>
+      <form id="ota-upload-form" class="stack-md">
+        <div class="stack-sm">
+          <label for="ota-file" class="gfx-micro-label">File binary (.bin, tối đa 3 MB)</label>
+          <input id="ota-file" type="file" accept=".bin" required class="gfx-input" />
+        </div>
+        <div class="stack-sm">
+          <label for="ota-ver-override" class="gfx-micro-label">Ghi đè nhãn version (tùy chọn)</label>
+          <input id="ota-ver-override" type="text" class="gfx-input font-mono" placeholder="Để trống = đọc từ esp_app_desc_t" />
+        </div>
+        <div class="stack-sm">
+          <label for="ota-note" class="gfx-micro-label">Ghi chú phát hành</label>
+          <textarea id="ota-note" rows="2" class="gfx-input" placeholder="Tóm tắt thay đổi của bản firmware..."></textarea>
+        </div>
+        <progress id="ota-upload-prog" class="gfx-progress" max="100" value="0" hidden>0%</progress>
+        <p id="ota-upload-err" class="text-xs gfx-danger" hidden></p>
+        <div class="flex-row" style="justify-content:flex-end;">
+          <button type="button" data-close="dialog-ota" class="gfx-btn">Hủy</button>
+          <button type="submit" id="btn-submit-ota" class="gfx-btn gfx-btn-primary">Kiểm tra &amp; phát hành</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <script src="/static/app.js?v=2"></script>
+</body>
+</html>

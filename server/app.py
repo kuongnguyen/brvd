@@ -1,0 +1,461 @@
+"""FastAPI backend for the BRVD Graphite Automotive Web Console (mayhome: 192.168.1.11:2205)."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import time
+from pathlib import Path
+from typing import Any, Optional
+
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import config
+from .db import Database, utc_now_iso
+from .health_advisor import evaluate_health
+from .parsers import (
+    is_safe_log_filename,
+    is_valid_version,
+    log_has_error,
+    parse_esp_app_desc,
+    parse_h1_line,
+    parse_j1_line,
+    redact_vin_text,
+)
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+config.ensure_dirs()
+db = Database(config.DB_PATH)
+DEVICE_TOKEN = config.get_device_token()
+ADMIN_PASSWORD = config.get_admin_password()
+SESSION_SECRET = config.get_session_secret()
+
+app = FastAPI(title="BRVD Web Console", docs_url=None, redoc_url=None)
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+# ---- Security helpers -------------------------------------------------------------------------
+def _sign_session(exp: int) -> str:
+    payload = base64.urlsafe_b64encode(json.dumps({"role": "admin", "exp": exp}).encode("utf-8")).decode("ascii")
+    sig = hmac.new(SESSION_SECRET.encode("utf-8"), payload.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{payload}.{sig}"
+
+
+def _verify_session(cookie_val: Optional[str]) -> bool:
+    if not cookie_val or "." not in cookie_val:
+        return False
+    payload, sig = cookie_val.rsplit(".", 1)
+    expected = hmac.new(SESSION_SECRET.encode("utf-8"), payload.encode("ascii"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected):
+        return False
+    try:
+        data = json.loads(base64.urlsafe_b64decode(payload.encode("ascii")).decode("utf-8"))
+        return data.get("role") == "admin" and int(data.get("exp", 0)) > int(time.time())
+    except Exception:
+        return False
+
+
+def require_device(x_brvd_token: Optional[str] = Header(default=None, alias="X-BRVD-Token")) -> None:
+    if not x_brvd_token or not hmac.compare_digest(x_brvd_token.strip(), DEVICE_TOKEN):
+        raise HTTPException(status_code=401, detail="Invalid or missing X-BRVD-Token")
+
+
+def require_admin(request: Request) -> None:
+    if not _verify_session(request.cookies.get(config.SESSION_COOKIE_NAME)):
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+
+def _safe_child(base: Path, filename: str) -> Path:
+    resolved_base = base.resolve()
+    target = (resolved_base / filename).resolve()
+    if resolved_base not in target.parents:
+        raise HTTPException(status_code=400, detail="Invalid path")
+    return target
+
+
+def _ota_manifest_payload(current_version: str = "") -> dict[str, Any]:
+    settings = db.get_settings()
+    pending = db.get_pending_ota()
+    ota_mode = settings.get("ota_mode", "confirm")
+    if pending and pending["version"] != current_version:
+        return {
+            "ota_mode": ota_mode,
+            "current_version": current_version or settings.get("last_device_version", ""),
+            "available": True,
+            "version": pending["version"],
+            "size_bytes": pending["size_bytes"],
+            "sha256": pending["sha256"],
+            "idf_ver": pending["idf_ver"],
+            "note": pending["note"],
+            "download_url": "/api/v1/ota/firmware",
+        }
+    return {
+        "ota_mode": ota_mode,
+        "current_version": current_version or settings.get("last_device_version", ""),
+        "available": False,
+        "version": "",
+        "size_bytes": 0,
+        "sha256": "",
+        "idf_ver": "",
+        "note": "",
+        "download_url": "",
+    }
+
+
+# ---- Request models ---------------------------------------------------------------------------
+class LoginBody(BaseModel):
+    password: str
+
+
+class IngestBody(BaseModel):
+    version: str = ""
+    slot: str = ""
+    source: str = "wifi"
+    speed_kmh: Optional[float] = None
+    trips: list[str] = Field(default_factory=list)
+    health: list[str] = Field(default_factory=list)
+
+
+class OtaStatusBody(BaseModel):
+    version: str
+    event: str
+    detail: str = ""
+    slot: str = ""
+
+
+class TripPatchBody(BaseModel):
+    name: str = ""
+    note: str = ""
+
+
+class FillupBody(BaseModel):
+    date: str
+    odo_km: float
+    distance_km: float = Field(gt=0)
+    actual_l: float = Field(gt=0)
+    maf_l: float = Field(gt=0)
+    price_vnd: int = Field(gt=0)
+    note: str = ""
+    apply_factor: bool = True
+
+
+class SettingsPatchBody(BaseModel):
+    base_odo_km: Optional[float] = None
+    fuel_factor_k: Optional[float] = None
+    fuel_price_vnd: Optional[int] = None
+    log_policy: Optional[str] = None
+    ota_mode: Optional[str] = None
+
+
+# ---- Public & Health --------------------------------------------------------------------------
+@app.get("/", response_class=HTMLResponse)
+def index() -> FileResponse:
+    return FileResponse(str(STATIC_DIR / "index.html"), headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/v1/healthz")
+def healthz() -> dict[str, Any]:
+    return {"ok": True, "service": "brvd-console", "port": config.PORT}
+
+
+# ---- Device API (ESP32-P4 via X-BRVD-Token) ---------------------------------------------------
+@app.post("/api/v1/ingest", dependencies=[Depends(require_device)])
+def device_ingest(body: IngestBody, request: Request) -> dict[str, Any]:
+    new_trips = 0
+    bad_trips = 0
+    for line in body.trips[:500]:
+        parsed = parse_j1_line(line)
+        if parsed:
+            if db.upsert_trip(parsed):
+                new_trips += 1
+        elif line.strip():
+            bad_trips += 1
+
+    new_health = 0
+    bad_health = 0
+    for line in body.health[:200]:
+        parsed = parse_h1_line(line)
+        if parsed:
+            if db.insert_health(parsed):
+                new_health += 1
+        elif line.strip():
+            bad_health += 1
+
+    now = utc_now_iso()
+    client_ip = request.client.host if request.client else ""
+    db.set_setting("last_device_sync_at", now)
+    if body.version:
+        db.set_setting("last_device_version", body.version.strip()[:32])
+    if body.slot:
+        db.set_setting("last_device_slot", body.slot.strip()[:16])
+    db.set_setting("last_device_ip", client_ip[:45])
+    db.set_setting("last_sync_source", body.source.strip()[:24] or "wifi")
+
+    settings = db.get_settings()
+    manifest = _ota_manifest_payload(body.version.strip())
+    return {
+        "ok": True,
+        "accepted_trips": new_trips,
+        "rejected_trips": bad_trips,
+        "accepted_health": new_health,
+        "rejected_health": bad_health,
+        "last_synced_trip_id": db.max_trip_id(),
+        "log_policy": settings.get("log_policy", "errors"),
+        "ota_mode": manifest["ota_mode"],
+        "ota_available": manifest["available"],
+        "ota_version": manifest["version"],
+        "ota_sha256": manifest["sha256"],
+        "ota_size": manifest["size_bytes"],
+    }
+
+
+@app.post("/api/v1/logs", dependencies=[Depends(require_device)])
+async def device_upload_log(
+    filename: str = Form(...),
+    file: UploadFile = File(...),
+) -> dict[str, Any]:
+    fname = filename.strip()
+    if not is_safe_log_filename(fname):
+        raise HTTPException(status_code=400, detail="Tên file log không hợp lệ (chỉ chấp nhận vgate_XXX.log).")
+    raw_bytes = await file.read(config.MAX_LOG_BYTES + 1)
+    if len(raw_bytes) > config.MAX_LOG_BYTES:
+        raise HTTPException(status_code=413, detail="Log vượt quá giới hạn 1 MB.")
+    text = raw_bytes.decode("utf-8", errors="replace")
+    sanitized = redact_vin_text(text)
+    has_err = log_has_error(sanitized)
+
+    policy = db.get_settings().get("log_policy", "errors")
+    if policy == "off" or (policy == "errors" and not has_err):
+        return {"ok": True, "stored": False, "reason": f"skipped_by_policy:{policy}"}
+
+    target = _safe_child(config.LOGS_DIR, fname)
+    encoded = sanitized.encode("utf-8")
+    target.write_bytes(encoded)
+    db.upsert_raw_log(fname, len(encoded), has_err, fname)
+    return {"ok": True, "stored": True, "filename": fname, "size_bytes": len(encoded), "has_error": has_err}
+
+
+@app.get("/api/v1/ota/manifest", dependencies=[Depends(require_device)])
+def device_ota_manifest(current_version: str = "") -> dict[str, Any]:
+    return _ota_manifest_payload(current_version.strip())
+
+
+@app.get("/api/v1/ota/firmware", dependencies=[Depends(require_device)])
+def device_ota_firmware() -> FileResponse:
+    pending = db.get_pending_ota()
+    if not pending:
+        raise HTTPException(status_code=404, detail="No pending OTA release")
+    target = _safe_child(config.FIRMWARE_DIR, pending["filename"])
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="Firmware file missing on server")
+    return FileResponse(
+        str(target),
+        media_type="application/octet-stream",
+        filename=pending["filename"],
+        headers={
+            "X-BRVD-Version": pending["version"],
+            "X-BRVD-SHA256": pending["sha256"],
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.post("/api/v1/ota/status", dependencies=[Depends(require_device)])
+def device_ota_status(body: OtaStatusBody) -> dict[str, Any]:
+    event = body.event.strip().lower()
+    ver = body.version.strip()
+    db.log_ota_event(ver, event, body.detail)
+    if body.slot:
+        db.set_setting("last_device_slot", body.slot.strip()[:16])
+    if event == "healthy":
+        db.set_setting("last_device_version", ver[:32])
+        db.set_ota_status(ver, "running")
+    elif event in ("failed", "rolled_back"):
+        pending = db.get_pending_ota()
+        if pending and pending["version"] == ver:
+            db.set_ota_status(ver, "previous")
+    return {"ok": True}
+
+
+# ---- Web UI Auth ------------------------------------------------------------------------------
+@app.get("/api/auth/me")
+def auth_me(request: Request) -> dict[str, Any]:
+    return {"authenticated": _verify_session(request.cookies.get(config.SESSION_COOKIE_NAME))}
+
+
+@app.post("/api/auth/login")
+def auth_login(body: LoginBody, response: Response, request: Request) -> dict[str, Any]:
+    if not hmac.compare_digest(body.password, ADMIN_PASSWORD):
+        raise HTTPException(status_code=401, detail="Mật khẩu không đúng.")
+    exp = int(time.time()) + config.SESSION_MAX_AGE_SECONDS
+    cookie_val = _sign_session(exp)
+    is_https = request.headers.get("x-forwarded-proto", "").lower() == "https" or request.url.scheme == "https"
+    response.set_cookie(
+        key=config.SESSION_COOKIE_NAME,
+        value=cookie_val,
+        max_age=config.SESSION_MAX_AGE_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+    )
+    return {"ok": True}
+
+
+@app.post("/api/auth/logout")
+def auth_logout(response: Response) -> dict[str, Any]:
+    response.delete_cookie(config.SESSION_COOKIE_NAME)
+    return {"ok": True}
+
+
+# ---- Admin Dashboard API ----------------------------------------------------------------------
+@app.get("/api/dashboard", dependencies=[Depends(require_admin)])
+def get_dashboard() -> dict[str, Any]:
+    settings = db.get_settings()
+    trips = db.list_trips(200)
+    health_rows = db.list_health(50)
+    latest_health = health_rows[0] if health_rows else None
+    masked_token = DEVICE_TOKEN[:8] + "••••••••••••••••" + DEVICE_TOKEN[-4:] if len(DEVICE_TOKEN) > 12 else "••••"
+    return {
+        "settings": {
+            "base_odo_km": float(settings.get("base_odo_km") or 0),
+            "fuel_factor_k": float(settings.get("fuel_factor_k") or 1.0),
+            "fuel_price_vnd": int(float(settings.get("fuel_price_vnd") or 21000)),
+            "log_policy": settings.get("log_policy", "errors"),
+            "ota_mode": settings.get("ota_mode", "confirm"),
+            "last_device_sync_at": settings.get("last_device_sync_at", ""),
+            "last_device_version": settings.get("last_device_version", ""),
+            "last_device_slot": settings.get("last_device_slot", ""),
+            "last_device_ip": settings.get("last_device_ip", ""),
+            "last_sync_source": settings.get("last_sync_source", ""),
+            "masked_token": masked_token,
+            "port": config.PORT,
+        },
+        "counts": db.counts(),
+        "db_size_bytes": db.db_size_bytes(),
+        "last_synced_trip_id": db.max_trip_id(),
+        "trips": trips,
+        "fillups": db.list_fillups(100),
+        "health_verdict": evaluate_health(latest_health),
+        "health_history": health_rows[:12],
+        "logs": db.list_raw_logs(50),
+        "ota_releases": db.list_ota_releases(),
+        "ota_events": db.list_ota_events(20),
+    }
+
+
+@app.get("/api/token", dependencies=[Depends(require_admin)])
+def reveal_token() -> dict[str, str]:
+    return {"token": DEVICE_TOKEN}
+
+
+@app.patch("/api/trips/{trip_id}", dependencies=[Depends(require_admin)])
+def patch_trip(trip_id: int, body: TripPatchBody) -> dict[str, Any]:
+    if not db.update_trip_meta(trip_id, body.name, body.note):
+        raise HTTPException(status_code=404, detail="Không tìm thấy chuyến đi.")
+    return {"ok": True}
+
+
+@app.post("/api/fuel/fillups", dependencies=[Depends(require_admin)])
+def post_fillup(body: FillupBody) -> dict[str, Any]:
+    fid = db.add_fillup(body.date, body.odo_km, body.distance_km, body.actual_l, body.maf_l, body.price_vnd, body.note)
+    new_k = round(body.actual_l / body.maf_l, 4)
+    if body.apply_factor:
+        db.set_setting("fuel_factor_k", str(new_k))
+        db.set_setting("fuel_price_vnd", str(body.price_vnd))
+    return {"ok": True, "id": fid, "fuel_factor_k": new_k}
+
+
+@app.patch("/api/settings", dependencies=[Depends(require_admin)])
+def patch_settings(body: SettingsPatchBody) -> dict[str, Any]:
+    if body.base_odo_km is not None:
+        if body.base_odo_km < 0:
+            raise HTTPException(status_code=400, detail="ODO gốc không hợp lệ.")
+        db.set_setting("base_odo_km", f"{body.base_odo_km:.1f}")
+    if body.fuel_factor_k is not None:
+        if body.fuel_factor_k <= 0.2 or body.fuel_factor_k > 3.0:
+            raise HTTPException(status_code=400, detail="Hệ số k phải nằm trong khoảng 0.2 - 3.0.")
+        db.set_setting("fuel_factor_k", f"{body.fuel_factor_k:.4f}")
+    if body.fuel_price_vnd is not None:
+        if body.fuel_price_vnd < 1000:
+            raise HTTPException(status_code=400, detail="Đơn giá xăng không hợp lệ.")
+        db.set_setting("fuel_price_vnd", str(body.fuel_price_vnd))
+    if body.log_policy is not None:
+        if body.log_policy not in ("off", "errors", "always"):
+            raise HTTPException(status_code=400, detail="Chính sách log không hợp lệ.")
+        db.set_setting("log_policy", body.log_policy)
+    if body.ota_mode is not None:
+        if body.ota_mode not in ("confirm", "auto_push"):
+            raise HTTPException(status_code=400, detail="Chế độ OTA không hợp lệ.")
+        db.set_setting("ota_mode", body.ota_mode)
+    return {"ok": True}
+
+
+@app.get("/api/logs/{filename}", dependencies=[Depends(require_admin)])
+def read_raw_log(filename: str) -> JSONResponse:
+    if not is_safe_log_filename(filename):
+        raise HTTPException(status_code=400, detail="Tên file không hợp lệ.")
+    rec = db.get_raw_log(filename)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Không tìm thấy log.")
+    target = _safe_child(config.LOGS_DIR, rec["stored_path"])
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="File log không còn trên ổ đĩa.")
+    content = target.read_text(encoding="utf-8", errors="replace")
+    return JSONResponse({"filename": filename, "content": content})
+
+
+@app.post("/api/ota/upload", dependencies=[Depends(require_admin)])
+async def upload_ota(
+    file: UploadFile = File(...),
+    note: str = Form(default=""),
+    version_override: str = Form(default=""),
+) -> dict[str, Any]:
+    data = await file.read(config.MAX_FIRMWARE_BYTES + 1)
+    try:
+        meta = parse_esp_app_desc(data, expected_project="brvd")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if version_override.strip():
+        if not is_valid_version(version_override.strip()):
+            raise HTTPException(status_code=400, detail="Định dạng phiên bản không hợp lệ.")
+        meta.version = version_override.strip()
+
+    safe_ver = "".join(c if c.isalnum() or c in ".-_" else "_" for c in meta.version)
+    filename = f"brvd-{safe_ver}-{meta.sha256[:8]}.bin"
+    target = _safe_child(config.FIRMWARE_DIR, filename)
+    target.write_bytes(data)
+
+    db.upsert_ota_release(meta, filename, note, set_pending=True)
+    db.log_ota_event(meta.version, "uploaded", f"{meta.size_bytes} bytes sha256={meta.sha256[:12]}")
+    return {
+        "ok": True,
+        "version": meta.version,
+        "size_bytes": meta.size_bytes,
+        "sha256": meta.sha256,
+        "idf_ver": meta.idf_ver,
+    }
+
+
+@app.post("/api/ota/activate/{version}", dependencies=[Depends(require_admin)])
+def activate_ota(version: str) -> dict[str, Any]:
+    if not db.set_ota_status(version, "pending"):
+        raise HTTPException(status_code=404, detail="Không tìm thấy phiên bản.")
+    db.log_ota_event(version, "activated", "Queued from Web Console")
+    return {"ok": True}
+
+
+@app.delete("/api/ota/{version}", dependencies=[Depends(require_admin)])
+def delete_ota(version: str) -> dict[str, Any]:
+    filename = db.delete_ota_release(version)
+    if not filename:
+        raise HTTPException(status_code=400, detail="Không thể xóa bản đang chạy hoặc không tồn tại.")
+    target = _safe_child(config.FIRMWARE_DIR, filename)
+    if target.exists():
+        target.unlink()
+    return {"ok": True}

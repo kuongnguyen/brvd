@@ -2,10 +2,14 @@
 # The 800x480 view needs ~100 KB of LVGL objects (observed in the emulator, 252 objects) plus the Bluetooth manager screen.
 CONFIG_LV_MEM_SIZE_KILOBYTES=256
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
-# Dedicated 4 MB FATFS wear-levelled partition for Vgate connection/OBD logs exposed over High-Speed USB OTG MSC.
+# Dedicated 6 MB FATFS wear-levelled partition (Option A Dual-Bank OTA 3M x 2) for Vgate logs over HS USB OTG MSC.
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="config/partitions.ux5.csv"
 CONFIG_PARTITION_TABLE_FILENAME="config/partitions.ux5.csv"
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
+CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=y
 CONFIG_FATFS_LFN_HEAP=y
 CONFIG_FATFS_MAX_LFN=64
 CONFIG_WL_SECTOR_SIZE_4096=y

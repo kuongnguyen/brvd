@@ -5,6 +5,7 @@
 #include "brvd/esp_clock.hpp"
 #include "display_board.hpp"
 #include "live_poller.hpp"
+#include "sync_client.hpp"
 #include "vgate_logger.hpp"
 #include "wifi_graphite_view.hpp"
 #include "wifi_manager.hpp"
@@ -62,6 +63,7 @@ struct Firmware {
     std::int64_t update_us{}, refresh_us{};
     std::uint32_t dirty_pixels{};
     bool backlight_ready{};
+    bool boot_valid_confirmed{};
     bool live_mode{};
     bool wifi_started{};
     bool alerts_dirty{};                       // alert settings changed; flushed to NVS after a quiet period
@@ -199,6 +201,10 @@ void flush(lv_display_t* display, const lv_area_t* area, std::uint8_t*) {
             state->backlight_ready = true;
             ESP_LOGI(kTag, "Backlight ready (%u%%) after first Graphite frame",
                      static_cast<unsigned>(state->brightness));
+            if (!state->boot_valid_confirmed) {
+                state->boot_valid_confirmed = true;
+                brvd::sync::confirm_boot_valid();
+            }
         }
     }
     lv_display_flush_ready(display);
@@ -322,6 +328,19 @@ void sync_wifi_settings(Firmware& state) {
     }
     state.view->set_wifi_status(wifi_label, state.wifi.connected());
     state.view->set_time_text(time_label);
+    const auto st = brvd::sync::status();
+    if (st.label[0]) {
+        const auto tone = (st.state == brvd::sync::State::Synced || st.state == brvd::sync::State::OtaDownloading ||
+                           st.state == brvd::sync::State::OtaVerifying)
+            ? brvd::gfx::Tone::Accent
+            : (st.state == brvd::sync::State::OtaAvailable || st.state == brvd::sync::State::OtaFailed ||
+               st.state == brvd::sync::State::Error)
+                ? brvd::gfx::Tone::Warn
+                : brvd::gfx::Tone::Muted;
+        const bool show_update = st.ota_available && !st.ota_auto_push &&
+                                 st.state == brvd::sync::State::OtaAvailable;
+        state.view->set_ota_status(st.label, tone, show_update);
+    }
     sync_header_status(state);
 }
 
@@ -447,6 +466,14 @@ void journey_end_trip(Firmware& state) {
             journey_persist(state, record);
             ESP_LOGI(kTag, "Journey saved id=%" PRIu32 " km=%.1f engine_s=%" PRIu32, record.id,
                      record.distance_km(), record.engine_s);
+            // Auto-Health H1 snapshot at end of every qualifying LIVE trip.
+            char hline[brvd::gfx::kHealthLogLineMax];
+            const auto hlen = brvd::gfx::format_health_log(state.model, ticks() / 1000, hline, sizeof hline);
+            if (hlen > 0 && brvd::log::health_log_append(
+                    brvd::gfx::kHealthLogHeader, hline, static_cast<unsigned>(hlen))) {
+                ESP_LOGI(kTag, "Auto-Health H1 snapshot saved for trip id=%" PRIu32, record.id);
+            }
+            brvd::sync::notify_data_ready();
         }
     }
     state.trip_id = 0;
@@ -589,6 +616,9 @@ extern "C" void app_main() {
         auto* firmware = static_cast<Firmware*>(context);
         firmware->wifi.open(firmware->view->theme());
     }, state);
+    state->view->on_ota_update([](void*) {
+        brvd::sync::trigger_ota();
+    }, state);
     state->view->on_health_save([](void* context) {
         auto* firmware = static_cast<Firmware*>(context);
         const auto now = ticks();
@@ -675,6 +705,8 @@ extern "C" void app_main() {
             state->wifi_started = true;
             if (!brvd_wifi_start()) {
                 ESP_LOGE(kTag, "Wi-Fi task creation failed; Graphite UI remains active");
+            } else {
+                (void)brvd::sync::start();
             }
         }
         const bool wifi_handshaking = state->wifi.manager().state() == brvd::wifi::Link::Connecting;
@@ -721,6 +753,8 @@ extern "C" void app_main() {
 
         const bool moving = state->live_mode && state->poller.ecu_online() &&
                             state->model.speed.current && state->model.speed_kmh > 0.5;
+        brvd::sync::tick(now, state->wifi.connected(), !moving,
+                         brvd::log::state() == brvd::log::StorageState::UsbMounted);
         if (moving) {
             if (state->screen_sleeping) wake_screen(*state, now, "vehicle_moving");
             else state->last_activity_ms = now;
