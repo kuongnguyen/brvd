@@ -16,6 +16,13 @@
     const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
     return h > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${m} phút`;
   };
+  const fmtLocalTime = (iso) => {
+    if (!iso) return '--';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso).slice(0, 16).replace('T', ' ');
+    const p = (n) => String(n).padStart(2, '0');
+    return `${p(d.getDate())}/${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  };
   const fmtBytes = (b) => b >= 1048576 ? `${(b / 1048576).toFixed(2)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`;
   const toneVar = (t) => t === 'danger' ? 'var(--gfx-danger)' : t === 'warn' ? 'var(--gfx-warn)' : t === 'accent' ? 'var(--gfx-accent)' : 'var(--gfx-muted)';
 
@@ -125,8 +132,8 @@
     const hv = data.health_verdict;
     const trips = data.trips;
 
-    $('#hdr-sync-text').textContent = s.last_device_sync_at ? `Sync: ${s.last_device_sync_at.slice(5, 16).replace('T', ' ')}` : 'Chưa đồng bộ';
-    $('#hdr-fw-text').textContent = s.last_device_version ? `${s.last_device_version}${s.last_device_slot ? ' · ' + s.last_device_slot : ''}` : 'FW --';
+    $('#hdr-sync-text').textContent = s.last_device_sync_at ? `Sync: ${fmtLocalTime(s.last_device_sync_at)}` : 'Chưa đồng bộ';
+    $('#hdr-fw-pill').textContent = s.last_device_version ? `${s.last_device_version}${s.last_device_slot ? ' · ' + s.last_device_slot : ''}` : 'FW --';
 
     // Dial
     const arcLen = 376.99;
@@ -228,7 +235,7 @@
         <div class="flex-between">
           <div>
             <div class="flex-row"><span class="font-mono text-xs font-bold gfx-accent">#${t.id}</span><strong>${esc(label)}</strong></div>
-            <p class="text-xs gfx-muted gfx-num">${esc((t.recorded_at || '').slice(0, 16).replace('T', ' '))} · Đỉnh ${fmt(m.vmaxKmh, 0)} km/h</p>
+            <p class="text-xs gfx-muted gfx-num">${esc(fmtLocalTime(t.recorded_at))} · Đỉnh ${fmt(m.vmaxKmh, 0)} km/h</p>
           </div>
           <div class="text-right gfx-num"><strong>${fmt(m.km, 1)} km</strong><br/><span class="text-xs gfx-muted">${m.l100 !== null ? fmt(m.l100, 1) + ' L/100' : '--'}</span></div>
         </div>
@@ -264,7 +271,7 @@
     const t = data.trips.find((x) => x.id === id);
     if (!t) return;
     const m = tripMetrics(t);
-    $('#trip-dlg-meta').textContent = `Chuyến #${t.id} · ${(t.recorded_at || '').slice(0, 16).replace('T', ' ')}`;
+    $('#trip-dlg-meta').textContent = `Chuyến #${t.id} · ${fmtLocalTime(t.recorded_at)}`;
     $('#trip-dlg-title').textContent = t.name || `Chuyến #${t.id}`;
     $('#trip-name').value = t.name || '';
     $('#trip-note').value = t.note || '';
@@ -309,7 +316,7 @@
 
     $('#health-tbody').innerHTML = data.health_history.length ? data.health_history.map((h) => `
       <tr>
-        <th scope="row">${esc((h.recorded_at || '').slice(0, 16).replace('T', ' '))}</th>
+        <th scope="row">${esc(fmtLocalTime(h.recorded_at))}</th>
         <td data-label="MIL">${esc(h.mil)}</td>
         <td data-label="DTC" class="font-mono">${esc(h.dtc_codes)}</td>
         <td data-label="Readiness" class="font-mono">${esc(h.readiness)}</td>
@@ -323,7 +330,7 @@
     $('#sync-db-size').textContent = `brvd.db · ${fmtBytes(data.db_size_bytes)}`;
     $('#sync-counts').textContent = `${data.counts.trips} trips · ${data.counts.health} H1 · ${data.counts.logs} logs`;
     $('#sync-cursor').textContent = `last_synced_trip_id = #${data.last_synced_trip_id}`;
-    $('#sync-last-at').textContent = s.last_device_sync_at ? `${s.last_device_sync_at} (${s.last_device_ip || 'LAN'})` : 'Chờ kết nối đầu tiên từ ESP32-P4';
+    $('#sync-last-at').textContent = s.last_device_sync_at ? `${fmtLocalTime(s.last_device_sync_at)} (${s.last_device_ip || 'LAN'} · ${s.last_sync_source || 'wifi'})` : 'Chờ kết nối đầu tiên từ ESP32-P4';
     if (!tokenRevealed) $('#sync-token').textContent = s.masked_token;
     $$('input[name="logpolicy"]').forEach((r) => { r.checked = r.value === s.log_policy; });
 
@@ -369,7 +376,7 @@
 
     $$('input[name="otamode"]').forEach((r) => { r.checked = r.value === s.ota_mode; });
     const ev = data.ota_events[0];
-    $('#ota-last-event').textContent = ev ? `${ev.created_at} · ${ev.version} · ${ev.event} ${ev.detail}` : 'Chưa có sự kiện OTA.';
+    $('#ota-last-event').textContent = ev ? `${fmtLocalTime(ev.created_at)} · ${ev.version} · ${ev.event} ${ev.detail}` : 'Chưa có sự kiện OTA.';
 
     $('#ota-tbody').innerHTML = data.ota_releases.length ? data.ota_releases.map((r) => {
       const badge = r.status === 'running' ? '<span class="gfx-pill gfx-pill-accent">Đang chạy</span>'
