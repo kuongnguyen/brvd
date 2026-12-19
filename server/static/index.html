@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="dark" />
   <title>BRVD — Graphite Automotive Web Console</title>
-  <link rel="stylesheet" href="/static/styles.css?v=10" />
+  <link rel="stylesheet" href="/static/styles.css?v=11" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
 </head>
 <body>
   <a href="#main-content" class="skip-link">Chuyển tới nội dung chính</a>
@@ -755,6 +756,27 @@
             </div>
             <article class="gfx-card stack-md">
               <div class="flex-between">
+                <div class="section-heading">
+                  <span class="icon-well" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg></span>
+                  <div><h3 class="section-title">GPS Webhook (OwnTracks · Phương án B)</h3><p class="text-xs gfx-muted">Nhận tọa độ nền từ điện thoại để vẽ bản đồ lộ trình cho từng chuyến đi</p></div>
+                </div>
+                <span id="gps-status-pill" class="gfx-pill gfx-num">0 điểm</span>
+              </div>
+              <div class="grid-2 text-xs">
+                <div class="gfx-surface stack-sm">
+                  <span class="gfx-micro-label">Webhook URL (HTTP mode)</span>
+                  <code id="gps-webhook-url" class="font-mono gfx-accent" style="word-break:break-all;">https://brvd.cuong.win/api/v1/gps/owntracks</code>
+                  <span class="gfx-muted">Có thể gửi token qua header <code>X-BRVD-GPS-Token</code>, <code>Authorization: Bearer</code> hoặc <code>?token=...</code></span>
+                </div>
+                <div class="gfx-surface stack-sm">
+                  <span class="gfx-micro-label">X-BRVD-GPS-Token (.gps_token)</span>
+                  <div class="flex-between"><code id="gps-token" class="font-mono font-bold">--</code><button type="button" id="btn-reveal-gps-token" class="gfx-btn">Hiện</button></div>
+                  <span id="gps-last-at" class="gfx-muted gfx-num">Chưa nhận điểm GPS nào</span>
+                </div>
+              </div>
+            </article>
+            <article class="gfx-card stack-md">
+              <div class="flex-between">
                 <div class="flex-row"><h3 class="section-title">Xem log hộp đen</h3><select id="log-select" class="gfx-input" style="width:auto;" aria-label="Chọn file log"></select></div>
                 <input id="log-search" type="search" class="gfx-input" style="width:240px;" placeholder="Lọc từ khóa..." aria-label="Lọc từ khóa trong log" />
               </div>
@@ -824,6 +846,7 @@
         <button type="button" data-close="dialog-trip" class="gfx-btn gfx-btn-ghost" aria-label="Đóng">✕</button>
       </div>
       <div id="trip-dlg-stats" class="grid-2 grid-sm-4 text-xs gfx-num"></div>
+      <div id="trip-dlg-map-wrap" class="stack-sm"></div>
       <form id="trip-edit-form" class="stack-md">
         <div class="stack-sm"><label for="trip-name" class="gfx-micro-label">Tên chuyến đi</label><input id="trip-name" type="text" maxlength="80" class="gfx-input" /></div>
         <div class="stack-sm"><label for="trip-note" class="gfx-micro-label">Ghi chú</label><textarea id="trip-note" rows="3" maxlength="240" class="gfx-input"></textarea></div>
@@ -951,6 +974,7 @@
     </div>
   </dialog>
 
-  <script src="/static/app.js?v=12"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="/static/app.js?v=13"></script>
 </body>
 </html>

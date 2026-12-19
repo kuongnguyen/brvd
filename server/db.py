@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import math
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,6 +27,15 @@ DEFAULT_SETTINGS = {
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(min(1.0, math.sqrt(a)))
 
 
 class Database:
@@ -162,6 +172,31 @@ class Database:
                     size_bytes INTEGER NOT NULL,
                     uploaded_at TEXT NOT NULL,
                     FOREIGN KEY (expense_id) REFERENCES vehicle_expenses(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS gps_points (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    tst INTEGER NOT NULL,
+                    lat REAL NOT NULL,
+                    lon REAL NOT NULL,
+                    vel_kmh REAL,
+                    acc_m REAL,
+                    source TEXT NOT NULL DEFAULT 'owntracks',
+                    created_at TEXT NOT NULL,
+                    UNIQUE(tst, lat, lon)
+                );
+                CREATE INDEX IF NOT EXISTS idx_gps_points_tst ON gps_points(tst);
+
+                CREATE TABLE IF NOT EXISTS trip_points (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    trip_id INTEGER NOT NULL,
+                    seq INTEGER NOT NULL,
+                    lat REAL NOT NULL,
+                    lon REAL NOT NULL,
+                    tst INTEGER NOT NULL DEFAULT 0,
+                    vel_kmh REAL,
+                    UNIQUE(trip_id, seq),
+                    FOREIGN KEY (trip_id) REFERENCES trips(id) ON DELETE CASCADE
                 );
                 """
             )
@@ -593,6 +628,159 @@ class Database:
             cur = conn.execute("DELETE FROM fuel_fillups WHERE id = ?", (fillup_id,))
             return cur.rowcount > 0
 
+    def insert_gps_point(
+        self,
+        tst: int,
+        lat: float,
+        lon: float,
+        vel_kmh: Optional[float] = None,
+        acc_m: Optional[float] = None,
+        source: str = "owntracks",
+    ) -> bool:
+        """Idempotent insert for a raw phone GPS point."""
+        now = utc_now_iso()
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO gps_points (tst, lat, lon, vel_kmh, acc_m, source, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (int(tst), round(float(lat), 6), round(float(lon), 6), vel_kmh, acc_m, source[:24], now),
+            )
+            return cur.rowcount > 0
+
+    def get_gps_status(self) -> dict[str, Any]:
+        with self.connect() as conn:
+            cnt = int(conn.execute("SELECT COUNT(*) FROM gps_points").fetchone()[0])
+            latest = conn.execute("SELECT tst, created_at FROM gps_points ORDER BY tst DESC LIMIT 1").fetchone()
+            return {
+                "point_count": cnt,
+                "latest_tst": int(latest["tst"]) if latest else 0,
+                "latest_at": latest["created_at"] if latest else "",
+            }
+
+    def list_gps_segments(
+        self,
+        from_tst: Optional[int] = None,
+        to_tst: Optional[int] = None,
+        gap_s: int = 300,
+        min_points: int = 2,
+        limit: int = 30,
+    ) -> list[dict[str, Any]]:
+        """Group raw gps_points into contiguous movement segments split by gap_s seconds."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if from_tst is not None:
+            clauses.append("tst >= ?")
+            params.append(int(from_tst))
+        if to_tst is not None:
+            clauses.append("tst <= ?")
+            params.append(int(to_tst))
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"SELECT tst, lat, lon, vel_kmh FROM gps_points {where} ORDER BY tst ASC",
+                params,
+            ).fetchall()
+
+        if not rows:
+            return []
+
+        raw_segments: list[list[sqlite3.Row]] = []
+        cur: list[sqlite3.Row] = [rows[0]]
+        for r in rows[1:]:
+            if int(r["tst"]) - int(cur[-1]["tst"]) > gap_s:
+                if len(cur) >= min_points:
+                    raw_segments.append(cur)
+                cur = [r]
+            else:
+                cur.append(r)
+        if len(cur) >= min_points:
+            raw_segments.append(cur)
+
+        out: list[dict[str, Any]] = []
+        for seg in reversed(raw_segments[-limit:]):
+            dist_km = 0.0
+            max_kmh = 0.0
+            for i in range(1, len(seg)):
+                dist_km += haversine_km(
+                    float(seg[i - 1]["lat"]),
+                    float(seg[i - 1]["lon"]),
+                    float(seg[i]["lat"]),
+                    float(seg[i]["lon"]),
+                )
+            for p in seg:
+                v = p["vel_kmh"]
+                if v is not None and float(v) > max_kmh:
+                    max_kmh = float(v)
+            start_tst = int(seg[0]["tst"])
+            end_tst = int(seg[-1]["tst"])
+            out.append(
+                {
+                    "start_tst": start_tst,
+                    "end_tst": end_tst,
+                    "duration_s": max(0, end_tst - start_tst),
+                    "point_count": len(seg),
+                    "distance_km": round(dist_km, 2),
+                    "max_kmh": round(max_kmh, 1),
+                }
+            )
+        return out
+
+    def assign_gps_range_to_trip(self, trip_id: int, start_tst: int, end_tst: int) -> dict[str, Any]:
+        """Copy raw gps_points within [start_tst, end_tst] into trip_points (idempotent overwrite)."""
+        with self.connect() as conn:
+            exists = conn.execute("SELECT id FROM trips WHERE id = ?", (trip_id,)).fetchone()
+            if not exists:
+                raise KeyError("trip_not_found")
+            pts = conn.execute(
+                "SELECT tst, lat, lon, vel_kmh FROM gps_points WHERE tst >= ? AND tst <= ? ORDER BY tst ASC",
+                (int(start_tst), int(end_tst)),
+            ).fetchall()
+            if len(pts) < 2:
+                raise ValueError("Cần ít nhất 2 điểm GPS trong khoảng thời gian đã chọn.")
+            conn.execute("DELETE FROM trip_points WHERE trip_id = ?", (trip_id,))
+            conn.executemany(
+                "INSERT INTO trip_points (trip_id, seq, lat, lon, tst, vel_kmh) VALUES (?, ?, ?, ?, ?, ?)",
+                [(trip_id, i, float(p["lat"]), float(p["lon"]), int(p["tst"]), p["vel_kmh"]) for i, p in enumerate(pts)],
+            )
+        dist_km = sum(
+            haversine_km(float(pts[i - 1]["lat"]), float(pts[i - 1]["lon"]), float(pts[i]["lat"]), float(pts[i]["lon"]))
+            for i in range(1, len(pts))
+        )
+        return {"point_count": len(pts), "distance_km": round(dist_km, 2)}
+
+    def get_trip_track(self, trip_id: int) -> dict[str, Any]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT seq, lat, lon, tst, vel_kmh FROM trip_points WHERE trip_id = ? ORDER BY seq ASC",
+                (trip_id,),
+            ).fetchall()
+        pts = [
+            {
+                "lat": float(r["lat"]),
+                "lon": float(r["lon"]),
+                "tst": int(r["tst"]),
+                "vel_kmh": float(r["vel_kmh"]) if r["vel_kmh"] is not None else None,
+            }
+            for r in rows
+        ]
+        dist_km = sum(
+            haversine_km(pts[i - 1]["lat"], pts[i - 1]["lon"], pts[i]["lat"], pts[i]["lon"])
+            for i in range(1, len(pts))
+        )
+        return {"trip_id": trip_id, "points": pts, "point_count": len(pts), "distance_km": round(dist_km, 2)}
+
+    def delete_trip_track(self, trip_id: int) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM trip_points WHERE trip_id = ?", (trip_id,))
+            return cur.rowcount > 0
+
+    def list_trip_track_counts(self) -> dict[int, int]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT trip_id, COUNT(*) AS cnt FROM trip_points GROUP BY trip_id").fetchall()
+            return {int(r["trip_id"]): int(r["cnt"]) for r in rows}
+
     def db_size_bytes(self) -> int:
         return self.db_path.stat().st_size if self.db_path.exists() else 0
 
@@ -605,4 +793,6 @@ class Database:
                 "expenses": int(conn.execute("SELECT COUNT(*) FROM vehicle_expenses").fetchone()[0]),
                 "logs": int(conn.execute("SELECT COUNT(*) FROM raw_logs").fetchone()[0]),
                 "releases": int(conn.execute("SELECT COUNT(*) FROM ota_releases").fetchone()[0]),
+                "gps_points": int(conn.execute("SELECT COUNT(*) FROM gps_points").fetchone()[0]),
+                "trip_points": int(conn.execute("SELECT COUNT(*) FROM trip_points").fetchone()[0]),
             }

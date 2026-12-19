@@ -427,6 +427,23 @@
     .trip-cal-cell:not(.is-month-cell) .trip-cal-dot { display: block; }
   }
 
+  /* Trip Route Map & GPS Segment Picker */
+  .trip-map-box {
+    width: 100%; height: 220px; border-radius: 10px; border: 1px solid var(--gfx-line);
+    background-color: var(--gfx-bg); overflow: hidden; position: relative; z-index: 1;
+  }
+  .trip-map-box .leaflet-control-attribution { font-size: 9px; opacity: 0.72; }
+  .trip-seg-list { display: flex; flex-direction: column; gap: 6px; max-height: 210px; overflow-y: auto; }
+  .trip-seg-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 10px; border-radius: 8px; border: 1px solid var(--gfx-line); background-color: var(--gfx-bg);
+  }
+  .trip-track-badge {
+    display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 6px;
+    font-size: 11px; font-weight: 700; color: var(--gfx-accent); background-color: var(--gfx-accent-soft);
+    border: 1px solid var(--gfx-accent);
+  }
+
   /* Responsive Tables */
   .table-region { container-type: inline-size; overflow-x: auto; border: 1px solid var(--gfx-line); border-radius: 12px; }
   .gfx-table { width: 100%; border-collapse: collapse; font-size: 13px; text-align: left; font-variant-numeric: tabular-nums; }

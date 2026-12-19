@@ -18,6 +18,8 @@
   let tripCalInitialized = false;
   let activeAttExpenseId = null;
   let tokenRevealed = false;
+  let gpsTokenRevealed = false;
+  const leafletMaps = {};
   let currentLogText = '';
   const MAX_ATT_FILES = 5;
   const MAX_ATT_BYTES = 10 * 1024 * 1024;
@@ -522,13 +524,16 @@
         ? `Không có chuyến đi trong tháng ${Number(selectedTripMonth.split('-')[1])}/${selectedTripMonth.split('-')[0]}.`
         : 'Chưa có chuyến đi nào khớp bộ lọc.';
 
+    const trackCounts = data.track_counts || {};
     $('#trip-list').innerHTML = list.length ? list.map((t) => {
       const m = tripMetrics(t);
       const label = t.name || `Chuyến #${t.id}`;
+      const hasTrack = (trackCounts[t.id] || 0) >= 2;
+      const gpsBadge = hasTrack ? '<span class="trip-track-badge" title="Đã có bản đồ lộ trình GPS">GPS</span>' : '';
       return `<button type="button" class="trip-row" data-trip="${t.id}" aria-pressed="${t.id === selectedTripId}">
         <div class="flex-between">
           <div>
-            <div class="flex-row"><span class="font-mono text-xs font-bold gfx-accent">#${t.id}</span><strong>${esc(label)}</strong></div>
+            <div class="flex-row"><span class="font-mono text-xs font-bold gfx-accent">#${t.id}</span><strong>${esc(label)}</strong>${gpsBadge}</div>
             <p class="text-xs gfx-muted gfx-num">${esc(fmtLocalTime(t.recorded_at))} · Đỉnh ${fmt(m.vmaxKmh, 0)} km/h</p>
           </div>
           <div class="text-right gfx-num"><strong>${fmt(m.km, 1)} km</strong><br/><span class="text-xs gfx-muted">${m.l100 !== null ? fmt(m.l100, 1) + ' L/100' : '--'}</span></div>
@@ -556,9 +561,122 @@
         <div class="gfx-surface"><span class="gfx-micro-label" style="display:block;">Thời gian</span><strong>${fmtDur(t.engine_s)}</strong></div>
         <div class="gfx-surface"><span class="gfx-micro-label" style="display:block;">Đứng chờ</span><strong class="gfx-warn">${m.idlePct}%</strong></div>
       </div>
+      <div id="trip-detail-map-wrap" class="stack-sm"></div>
       <p class="text-xs gfx-muted">RPM đỉnh: <strong class="gfx-num">${fmt(t.max_rpm)}</strong> · Coolant: <strong class="gfx-num">${(t.flags & 4) ? t.peak_coolant_c + '°C' : '--'}</strong></p>
       <p class="text-xs">${esc(t.note || 'Chưa có ghi chú.')}</p>`;
     $('#btn-edit-trip')?.addEventListener('click', () => openTripDialog(t.id));
+    renderTripTrackBox($('#trip-detail-map-wrap'), t.id, 'detail');
+  }
+
+  function fmtEpochLocal(epochSec) {
+    if (!epochSec) return '--';
+    const d = new Date(Number(epochSec) * 1000);
+    if (Number.isNaN(d.getTime())) return '--';
+    const p = (n) => String(n).padStart(2, '0');
+    return `${p(d.getDate())}/${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+
+  function destroyTripMap(mapKey) {
+    if (leafletMaps[mapKey]) {
+      try { leafletMaps[mapKey].remove(); } catch {}
+      delete leafletMaps[mapKey];
+    }
+  }
+
+  async function renderTripTrackBox(container, tripId, mapKey) {
+    if (!container) return;
+    destroyTripMap(mapKey);
+    container.innerHTML = '<div class="gfx-surface text-xs gfx-muted">Đang kiểm tra dữ liệu lộ trình GPS...</div>';
+    let track;
+    try {
+      track = await api(`/api/trips/${tripId}/track`);
+    } catch {
+      container.innerHTML = '';
+      return;
+    }
+    const pts = Array.isArray(track.points) ? track.points : [];
+    const hasTrack = pts.length >= 2;
+    const isDark = metaTheme.getAttribute('content') !== 'light';
+    const mapDomId = `trip-map-${mapKey}-${tripId}`;
+
+    const headerHtml = `
+      <div class="flex-between">
+        <span class="gfx-micro-label">Bản đồ lộ trình</span>
+        <div class="flex-row" style="gap:4px;">
+          ${hasTrack ? `<span class="text-xs gfx-muted gfx-num">${fmt(track.distance_km, 2)} km · ${track.point_count} điểm</span>` : ''}
+          <button type="button" class="gfx-btn" style="padding:3px 8px;" data-open-seg="${mapKey}">${hasTrack ? 'Gán lại' : 'Gán đoạn GPS'}</button>
+          ${hasTrack ? `<button type="button" class="gfx-btn gfx-btn-danger" style="padding:3px 8px;" data-del-track="${mapKey}">Xóa</button>` : ''}
+        </div>
+      </div>`;
+    const bodyHtml = hasTrack
+      ? `<div id="${mapDomId}" class="trip-map-box" aria-label="Bản đồ lộ trình chuyến #${tripId}"></div>`
+      : `<div class="gfx-surface text-xs gfx-muted">Chưa có lộ trình GPS cho chuyến này. Cấu hình <strong>OwnTracks</strong> trong tab <em>Đồng bộ &amp; Log</em> rồi bấm <strong>Gán đoạn GPS</strong>.</div>`;
+    container.innerHTML = `${headerHtml}${bodyHtml}<div id="trip-seg-wrap-${mapKey}" class="stack-sm" hidden></div>`;
+
+    if (hasTrack) {
+      const mapEl = document.getElementById(mapDomId);
+      if (mapEl && window.L) {
+        const latlngs = pts.map((p) => [p.lat, p.lon]);
+        const map = window.L.map(mapEl, { scrollWheelZoom: false });
+        leafletMaps[mapKey] = map;
+        const tileUrl = isDark
+          ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
+          : 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
+        window.L.tileLayer(tileUrl, { maxZoom: 19, attribution: '&copy; OSM' }).addTo(map);
+        const line = window.L.polyline(latlngs, { color: isDark ? '#19cbe7' : '#007c95', weight: 4, opacity: 0.92 }).addTo(map);
+        window.L.circleMarker(latlngs[0], { radius: 6, color: '#22c55e', fillColor: '#22c55e', fillOpacity: 1 }).bindTooltip('Bắt đầu').addTo(map);
+        window.L.circleMarker(latlngs[latlngs.length - 1], { radius: 6, color: '#ff6b6b', fillColor: '#ff6b6b', fillOpacity: 1 }).bindTooltip('Kết thúc').addTo(map);
+        map.fitBounds(line.getBounds(), { padding: [20, 20] });
+        setTimeout(() => map.invalidateSize(), 80);
+      } else if (mapEl) {
+        mapEl.innerHTML = '<div class="gfx-surface text-xs gfx-muted" style="height:100%;display:flex;align-items:center;justify-content:center;">Không tải được thư viện Leaflet (kiểm tra kết nối Internet).</div>';
+      }
+    }
+
+    container.querySelector(`[data-del-track="${mapKey}"]`)?.addEventListener('click', async () => {
+      await api(`/api/trips/${tripId}/track`, { method: 'DELETE' });
+      toast(`Đã xóa lộ trình GPS của chuyến #${tripId}.`);
+      refresh();
+    });
+
+    container.querySelector(`[data-open-seg="${mapKey}"]`)?.addEventListener('click', async () => {
+      const segWrap = document.getElementById(`trip-seg-wrap-${mapKey}`);
+      if (!segWrap) return;
+      if (!segWrap.hidden) { segWrap.hidden = true; return; }
+      segWrap.hidden = false;
+      segWrap.innerHTML = '<p class="text-xs gfx-muted">Đang tìm các đoạn di chuyển từ OwnTracks...</p>';
+      try {
+        const res = await api('/api/gps/segments');
+        const segs = res.segments || [];
+        if (!segs.length) {
+          segWrap.innerHTML = '<div class="gfx-surface text-xs gfx-muted">Chưa có đoạn di chuyển nào (cần tối thiểu 2 điểm GPS từ OwnTracks).</div>';
+          return;
+        }
+        segWrap.innerHTML = `<div class="trip-seg-list">${segs.map((sg) => `
+          <div class="trip-seg-row text-xs gfx-num">
+            <div>
+              <strong>${esc(fmtEpochLocal(sg.start_tst))} → ${esc(fmtEpochLocal(sg.end_tst).slice(6))}</strong><br/>
+              <span class="gfx-muted">${fmt(sg.distance_km, 2)} km · ${fmtDur(sg.duration_s)} · ${sg.point_count} điểm</span>
+            </div>
+            <button type="button" class="gfx-btn gfx-btn-primary" style="padding:4px 10px;" data-assign-start="${sg.start_tst}" data-assign-end="${sg.end_tst}">Gán</button>
+          </div>`).join('')}</div>`;
+        segWrap.querySelectorAll('[data-assign-start]').forEach((b) => b.addEventListener('click', async () => {
+          try {
+            const out = await api(`/api/trips/${tripId}/track/assign`, {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ start_tst: Number(b.dataset.assignStart), end_tst: Number(b.dataset.assignEnd) })
+            });
+            toast(`Đã gán <strong>${out.point_count}</strong> điểm GPS (${fmt(out.distance_km, 2)} km) vào chuyến #${tripId}.`);
+            if (!data.track_counts) data.track_counts = {};
+            data.track_counts[tripId] = out.point_count;
+            renderTripTrackBox(container, tripId, mapKey);
+            renderJourneys();
+          } catch (err) { toast(esc(err.message), true); }
+        }));
+      } catch (err) {
+        segWrap.innerHTML = `<p class="text-xs gfx-danger">${esc(err.message)}</p>`;
+      }
+    });
   }
 
   function openTripDialog(id) {
@@ -575,6 +693,7 @@
       <div class="gfx-surface"><span class="gfx-micro-label" style="display:block;">Đứng chờ</span><strong>${m.idlePct}%</strong></div>
       <div class="gfx-surface"><span class="gfx-micro-label" style="display:block;">Coolant</span><strong>${(t.flags & 4) ? t.peak_coolant_c + '°C' : '--'}</strong></div>`;
     $('#dialog-trip').showModal();
+    renderTripTrackBox($('#trip-dlg-map-wrap'), t.id, 'dialog');
   }
 
   const COST_META = {
@@ -1008,6 +1127,11 @@
     $('#sync-cursor').textContent = `last_synced_trip_id = #${data.last_synced_trip_id}`;
     $('#sync-last-at').textContent = s.last_device_sync_at ? `${fmtLocalTime(s.last_device_sync_at)} (${s.last_device_ip || 'LAN'} · ${s.last_sync_source || 'wifi'})` : 'Chờ kết nối đầu tiên từ ESP32-P4';
     if (!tokenRevealed) $('#sync-token').textContent = s.masked_token;
+    const g = data.gps || {};
+    if ($('#gps-status-pill')) $('#gps-status-pill').textContent = `${fmt(g.point_count || 0)} điểm`;
+    if ($('#gps-webhook-url')) $('#gps-webhook-url').textContent = `${window.location.origin}${g.webhook_path || '/api/v1/gps/owntracks'}`;
+    if ($('#gps-token') && !gpsTokenRevealed) $('#gps-token').textContent = g.masked_token || '--';
+    if ($('#gps-last-at')) $('#gps-last-at').textContent = g.latest_tst ? `Điểm gần nhất: ${fmtEpochLocal(g.latest_tst)}` : 'Chưa nhận điểm GPS nào từ OwnTracks';
     $$('input[name="logpolicy"]').forEach((r) => { r.checked = r.value === s.log_policy; });
 
     const sel = $('#log-select');
@@ -1427,6 +1551,19 @@
       $('#sync-token').textContent = data.settings.masked_token;
       $('#btn-reveal-token').textContent = 'Hiện';
       tokenRevealed = false;
+    }
+  });
+
+  $('#btn-reveal-gps-token')?.addEventListener('click', async () => {
+    if (!gpsTokenRevealed) {
+      const res = await api('/api/gps/token');
+      $('#gps-token').textContent = res.token;
+      $('#btn-reveal-gps-token').textContent = 'Ẩn';
+      gpsTokenRevealed = true;
+    } else {
+      $('#gps-token').textContent = data.gps?.masked_token || '--';
+      $('#btn-reveal-gps-token').textContent = 'Hiện';
+      gpsTokenRevealed = false;
     }
   });
 

@@ -235,6 +235,44 @@ class TestDatabaseAndAdvisor(unittest.TestCase):
             self.assertEqual(rows[0]["maf_l"], 0)
             self.assertEqual(rows[0]["note"], "Petrolimex")
 
+    def test_gps_points_segments_and_trip_track(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Database(Path(tmp) / "brvd.db")
+            t1 = parse_j1_line("J1,10,5000,600,400,400,5000,600,2500,86,5")
+            assert t1 is not None
+            db.upsert_trip(t1)
+
+            # Segment 1 (3 points, 30s apart)
+            self.assertTrue(db.insert_gps_point(1700000000, 10.7290, 106.7180, vel_kmh=25.0, acc_m=5.0))
+            self.assertFalse(db.insert_gps_point(1700000000, 10.7290, 106.7180, vel_kmh=25.0, acc_m=5.0))  # duplicate
+            self.assertTrue(db.insert_gps_point(1700000030, 10.7310, 106.7200, vel_kmh=35.0, acc_m=6.0))
+            self.assertTrue(db.insert_gps_point(1700000060, 10.7335, 106.7225, vel_kmh=40.0, acc_m=4.0))
+
+            # Gap > 5 min -> Segment 2 (2 points)
+            self.assertTrue(db.insert_gps_point(1700001000, 10.7400, 106.7300, vel_kmh=20.0, acc_m=8.0))
+            self.assertTrue(db.insert_gps_point(1700001060, 10.7420, 106.7320, vel_kmh=30.0, acc_m=5.0))
+
+            status = db.get_gps_status()
+            self.assertEqual(status["point_count"], 5)
+            self.assertEqual(status["latest_tst"], 1700001060)
+
+            segs = db.list_gps_segments(gap_s=300)
+            self.assertEqual(len(segs), 2)
+            self.assertEqual(segs[0]["point_count"], 2)  # newest first
+            self.assertEqual(segs[1]["point_count"], 3)
+            self.assertGreater(segs[1]["distance_km"], 0.5)
+
+            assigned = db.assign_gps_range_to_trip(10, segs[1]["start_tst"], segs[1]["end_tst"])
+            self.assertEqual(assigned["point_count"], 3)
+            self.assertEqual(db.list_trip_track_counts()[10], 3)
+
+            track = db.get_trip_track(10)
+            self.assertEqual(track["point_count"], 3)
+            self.assertAlmostEqual(track["points"][0]["lat"], 10.7290, places=4)
+
+            self.assertTrue(db.delete_trip_track(10))
+            self.assertEqual(db.get_trip_track(10)["point_count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

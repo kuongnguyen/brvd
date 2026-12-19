@@ -58,3 +58,7 @@ def get_admin_password() -> str:
 
 def get_session_secret() -> str:
     return _read_or_create_secret(".session_secret", "BRVD_SESSION_SECRET", lambda: secrets.token_hex(32))
+
+
+def get_gps_token() -> str:
+    return _read_or_create_secret(".gps_token", "BRVD_GPS_TOKEN", lambda: "brvd_gps_" + secrets.token_hex(20))

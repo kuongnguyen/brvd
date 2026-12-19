@@ -40,6 +40,7 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 config.ensure_dirs()
 db = Database(config.DB_PATH)
 DEVICE_TOKEN = config.get_device_token()
+GPS_TOKEN = config.get_gps_token()
 ADMIN_PASSWORD = config.get_admin_password()
 SESSION_SECRET = config.get_session_secret()
 
@@ -71,6 +72,20 @@ def _verify_session(cookie_val: Optional[str]) -> bool:
 def require_device(x_brvd_token: Optional[str] = Header(default=None, alias="X-BRVD-Token")) -> None:
     if not x_brvd_token or not hmac.compare_digest(x_brvd_token.strip(), DEVICE_TOKEN):
         raise HTTPException(status_code=401, detail="Invalid or missing X-BRVD-Token")
+
+
+def require_gps_token(
+    request: Request,
+    x_brvd_gps_token: Optional[str] = Header(default=None, alias="X-BRVD-GPS-Token"),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+) -> None:
+    candidate = (x_brvd_gps_token or "").strip()
+    if not candidate and authorization and authorization.lower().startswith("bearer "):
+        candidate = authorization[7:].strip()
+    if not candidate:
+        candidate = (request.query_params.get("token") or "").strip()
+    if not candidate or not hmac.compare_digest(candidate, GPS_TOKEN):
+        raise HTTPException(status_code=401, detail="Invalid or missing GPS webhook token")
 
 
 def require_admin(request: Request) -> None:
@@ -140,6 +155,11 @@ class OtaStatusBody(BaseModel):
 class TripPatchBody(BaseModel):
     name: str = ""
     note: str = ""
+
+
+class GpsAssignBody(BaseModel):
+    start_tst: int = Field(gt=0)
+    end_tst: int = Field(gt=0)
 
 
 class FillupBody(BaseModel):
@@ -313,6 +333,34 @@ def device_ota_status(body: OtaStatusBody) -> dict[str, Any]:
     return {"ok": True}
 
 
+# ---- Phone GPS Webhook (OwnTracks HTTP mode) --------------------------------------------------
+@app.post("/api/v1/gps/owntracks", dependencies=[Depends(require_gps_token)])
+async def gps_owntracks_ingest(request: Request) -> list[Any]:
+    """Receive OwnTracks HTTP location payloads; returns [] as expected by OwnTracks."""
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    if not isinstance(payload, dict) or payload.get("_type") != "location":
+        return []
+    lat = payload.get("lat")
+    lon = payload.get("lon")
+    tst = payload.get("tst")
+    if not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)) or not isinstance(tst, (int, float)):
+        return []
+    lat_f, lon_f, tst_i = float(lat), float(lon), int(tst)
+    if not (-90.0 <= lat_f <= 90.0 and -180.0 <= lon_f <= 180.0) or tst_i <= 0:
+        return []
+    acc = payload.get("acc")
+    acc_f = float(acc) if isinstance(acc, (int, float)) else None
+    if acc_f is not None and acc_f > 100.0:
+        return []
+    vel = payload.get("vel")
+    vel_f = round(float(vel), 1) if isinstance(vel, (int, float)) and float(vel) >= 0 else None
+    db.insert_gps_point(tst_i, lat_f, lon_f, vel_kmh=vel_f, acc_m=acc_f, source="owntracks")
+    return []
+
+
 # ---- Web UI Auth ------------------------------------------------------------------------------
 @app.get("/api/auth/me")
 def auth_me(request: Request) -> dict[str, Any]:
@@ -351,6 +399,8 @@ def get_dashboard() -> dict[str, Any]:
     health_rows = db.list_health(50)
     latest_health = health_rows[0] if health_rows else None
     masked_token = DEVICE_TOKEN[:8] + "••••••••••••••••" + DEVICE_TOKEN[-4:] if len(DEVICE_TOKEN) > 12 else "••••"
+    masked_gps_token = GPS_TOKEN[:10] + "••••••••••••" + GPS_TOKEN[-4:] if len(GPS_TOKEN) > 14 else "••••"
+    gps_status = db.get_gps_status()
     vehicle_raw = settings.get("last_vehicle_snapshot", "")
     vehicle_snapshot: Optional[dict[str, Any]] = None
     if vehicle_raw:
@@ -375,6 +425,12 @@ def get_dashboard() -> dict[str, Any]:
             "masked_token": masked_token,
             "port": config.PORT,
         },
+        "gps": {
+            **gps_status,
+            "masked_token": masked_gps_token,
+            "webhook_path": "/api/v1/gps/owntracks",
+        },
+        "track_counts": db.list_trip_track_counts(),
         "vehicle": vehicle_snapshot,
         "counts": db.counts(),
         "db_size_bytes": db.db_size_bytes(),
@@ -395,10 +451,44 @@ def reveal_token() -> dict[str, str]:
     return {"token": DEVICE_TOKEN}
 
 
+@app.get("/api/gps/token", dependencies=[Depends(require_admin)])
+def reveal_gps_token() -> dict[str, str]:
+    return {"token": GPS_TOKEN}
+
+
+@app.get("/api/gps/segments", dependencies=[Depends(require_admin)])
+def get_gps_segments(from_tst: Optional[int] = None, to_tst: Optional[int] = None) -> dict[str, Any]:
+    return {"segments": db.list_gps_segments(from_tst=from_tst, to_tst=to_tst)}
+
+
 @app.patch("/api/trips/{trip_id}", dependencies=[Depends(require_admin)])
 def patch_trip(trip_id: int, body: TripPatchBody) -> dict[str, Any]:
     if not db.update_trip_meta(trip_id, body.name, body.note):
         raise HTTPException(status_code=404, detail="Không tìm thấy chuyến đi.")
+    return {"ok": True}
+
+
+@app.get("/api/trips/{trip_id}/track", dependencies=[Depends(require_admin)])
+def get_trip_track_api(trip_id: int) -> dict[str, Any]:
+    return db.get_trip_track(trip_id)
+
+
+@app.post("/api/trips/{trip_id}/track/assign", dependencies=[Depends(require_admin)])
+def assign_trip_track_api(trip_id: int, body: GpsAssignBody) -> dict[str, Any]:
+    if body.end_tst < body.start_tst:
+        raise HTTPException(status_code=400, detail="Khoảng thời gian không hợp lệ.")
+    try:
+        res = db.assign_gps_range_to_trip(trip_id, body.start_tst, body.end_tst)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Không tìm thấy chuyến đi.")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, **res}
+
+
+@app.delete("/api/trips/{trip_id}/track", dependencies=[Depends(require_admin)])
+def delete_trip_track_api(trip_id: int) -> dict[str, Any]:
+    db.delete_trip_track(trip_id)
     return {"ok": True}
 
 
