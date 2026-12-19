@@ -570,10 +570,13 @@ void View::build_settings(lv_obj_t* p) {
     for (int i = 0; i < 6; ++i) {
         const int y = 72 + i * 46;
         if (i > 0) box(p, 414, y - 2, 356, 1, &st_line_);
-        text(p, pg, right_names[i], &brvd_bold_16, &st_txt_, 414, y + 10, 150, 20);
-        if (i >= 3) {
+        text(p, pg, right_names[i], &brvd_bold_16, &st_txt_, 414, y + 10, i == 3 ? 84 : 150, 20);
+        if (i == 3) {
+            storage_value_ = text(p, pg, right_values[i], &brvd_bold_14, &st_txt_, 502, y + 12, 166, 18, LV_TEXT_ALIGN_RIGHT);
+            storage_save_button_ = button(p, 676, y + 4, 94, 34, "SAVE LOG", &brvd_bold_14);
+            lv_obj_add_event_cb(storage_save_button_, storage_save_event, LV_EVENT_CLICKED, this);
+        } else if (i >= 4) {
             auto* val = text(p, pg, right_values[i], &brvd_bold_16, &st_txt_, 570, y + 10, 200, 20, LV_TEXT_ALIGN_RIGHT);
-            if (i == 3) storage_value_ = val;
             if (i == 4) time_value_ = val;
         }
     }
@@ -794,6 +797,8 @@ void View::apply_palette() {
     if (wifi_value_) lv_obj_set_style_text_color(wifi_value_, color(wifi_connected_ ? c.accent : c.muted), 0);
     if (health_save_button_) lv_obj_set_style_text_color(lv_obj_get_child(health_save_button_, 0), color(c.accent), 0);
     if (health_save_status_) tone(health_save_status_, health_save_tone_, true);
+    if (storage_save_button_) lv_obj_set_style_text_color(lv_obj_get_child(storage_save_button_, 0), color(c.accent), 0);
+    if (storage_value_) tone(storage_value_, storage_tone_, true);
     for (auto* b : brightness_buttons_)
         if (b) lv_obj_set_style_text_color(lv_obj_get_child(b, 0), color(c.accent), 0);
     for (auto* b : sleep_buttons_)
@@ -852,8 +857,12 @@ void View::set_theme(Theme theme) {
     apply_palette();
     if (have_model_) update(model_);
 }
-void View::set_storage_text(const char* value) {
-    if (storage_value_ && value) set_text(storage_value_, value);
+void View::set_storage_text(const char* value, Tone t) {
+    storage_tone_ = t;
+    if (storage_value_ && value) {
+        set_text(storage_value_, value);
+        tone(storage_value_, storage_tone_, true);
+    }
 }
 void View::set_time_text(const char* value) {
     if (!time_value_ || !value) return;
@@ -1041,6 +1050,10 @@ void View::bluetooth_event(lv_event_t* event) {
 void View::wifi_event(lv_event_t* event) {
     auto* view = static_cast<View*>(lv_event_get_user_data(event));
     if (view->wifi_cb_) view->wifi_cb_(view->wifi_ctx_);
+}
+void View::storage_save_event(lv_event_t* event) {
+    auto* view = static_cast<View*>(lv_event_get_user_data(event));
+    if (view->storage_save_cb_) view->storage_save_cb_(view->storage_save_ctx_);
 }
 
 bool View::bounds_ok() const {

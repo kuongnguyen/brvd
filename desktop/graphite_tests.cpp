@@ -327,13 +327,24 @@ int main(int argc, char** argv) try {
             require(view.speed_level() == gfx::Level::Normal && view.rpm_level() == gfx::Level::Normal, "alerts off");
             view.set_alerts(gfx::AlertConfig{});
         }
-        // Settings -> Alerts panel: open/close, controls, change notifications.
+        // Settings -> Storage SAVE LOG button + Alerts panel: open/close, controls, change notifications.
+        static int save_clicks = 0;
+        view.on_storage_save([](void* ctx) {
+            ++save_clicks;
+            static_cast<gfx::View*>(ctx)->set_storage_text("SAVED", gfx::Tone::Accent);
+        }, &view);
         static int changes = 0; static gfx::AlertConfig last;
         view.on_alerts_changed([](void*, const gfx::AlertConfig& c) { ++changes; last = c; }, nullptr);
         view.set_theme(gfx::Theme::Dark);
         view.update(drive(64, 1850, 86));
         click(view.nav_button(gfx::Page::Settings)); host.render();
         require(!view.alerts_open() && view.bounds_ok(), "settings bounds");
+        require(view.storage_save_button() != nullptr, "storage SAVE LOG button mounted");
+        click(view.storage_save_button()); host.render();
+        require(save_clicks == 1 && view.bounds_ok(), "storage SAVE LOG click & bounds");
+        view.set_storage_text("USB BUSY", gfx::Tone::Warn); host.render();
+        require(view.bounds_ok(), "storage USB BUSY bounds");
+        view.set_storage_text("LOG 4 MB"); host.render();
         capture(host, "settings-with-alerts", gfx::Page::Settings, gfx::Theme::Dark);
         click(view.alert_button(gfx::View::AlertAction::Open)); host.render();
         require(view.alerts_open() && view.bounds_ok(), "panel open bounds");

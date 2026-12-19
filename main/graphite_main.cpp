@@ -82,9 +82,12 @@ struct Firmware {
     bool offline_timing{};
     std::array<brvd::TripRecord, 8> pending{};  // records the storage refused (USB PC mode); retried every 5 s
     std::size_t pending_count{};
-    // Manual Health snapshot log status auto-clear timer.
+    // Manual Health / Storage log status auto-clear timers.
     bool health_status_shown{};
     std::uint32_t health_status_at{};
+    bool storage_status_shown{};
+    std::uint32_t storage_status_at{};
+    bool phone_sync_was_active{};
 };
 
 std::uint32_t ticks() { return static_cast<std::uint32_t>(esp_timer_get_time() / 1000); }
@@ -605,6 +608,41 @@ extern "C" void app_main() {
         firmware->health_status_shown = true;
         firmware->health_status_at = now;
     }, state);
+    state->view->on_storage_save([](void* context) {
+        auto* firmware = static_cast<Firmware*>(context);
+        const auto now = ticks();
+        firmware->last_activity_ms = now;
+        if (firmware->alerts_dirty) {
+            firmware->alerts_dirty = false;
+            save_alerts(firmware->view->alerts());
+        }
+        if (firmware->brightness_dirty) {
+            firmware->brightness_dirty = false;
+            save_brightness(firmware->brightness);
+        }
+        if (firmware->sleep_dirty) {
+            firmware->sleep_dirty = false;
+            save_sleep_minutes(firmware->sleep_minutes);
+        }
+        if (firmware->live_mode && firmware->journeys_ready && firmware->history) {
+            if (!firmware->trip_id) firmware->trip_id = firmware->history->next_id();
+            const auto record = brvd::make_record(firmware->trip_id, firmware->trip.summary());
+            if (brvd::record_qualifies(record) && firmware->history->upsert(record)) {
+                journey_persist(*firmware, record);
+                firmware->view->refresh_journeys();
+            }
+        }
+        ESP_LOGI(kTag, "Manual pre-poweroff log save requested");
+        const bool ok = brvd::log::save_now();
+        if (ok) {
+            firmware->view->set_storage_text("SAVED", brvd::gfx::Tone::Accent);
+        } else {
+            const char* err = brvd::log::state() == brvd::log::StorageState::UsbMounted ? "USB BUSY" : "NO STORAGE";
+            firmware->view->set_storage_text(err, brvd::gfx::Tone::Warn);
+        }
+        firmware->storage_status_shown = true;
+        firmware->storage_status_at = now;
+    }, state);
     sync_header_status(*state);
     auto* input = lv_indev_create();
     ESP_ERROR_CHECK(input ? ESP_OK : ESP_ERR_NO_MEM);
@@ -625,6 +663,12 @@ extern "C" void app_main() {
         const auto now = ticks();
         brvd_ble_phone_sync_tick(now);
         const bool phone_sync_active = brvd_ble_phone_time_status().active;
+        if (state->phone_sync_was_active && !phone_sync_active) {
+            state->phone_sync_was_active = false;
+            brvd::log::flush();
+        } else if (phone_sync_active) {
+            state->phone_sync_was_active = true;
+        }
         if (!state->wifi_started &&
             ((!phone_sync_active && brvd_ble_discovery().read(0).radio != brvd::bluetooth::Radio::Starting) ||
              now - state->boot_ms >= 14000)) {
@@ -705,9 +749,15 @@ extern "C" void app_main() {
             state->health_status_shown = false;
             state->view->set_health_save_status("");
         }
+        if (state->storage_status_shown && now - state->storage_status_at >= 3000) {
+            state->storage_status_shown = false;
+            state->view->set_storage_text(brvd::log::state_label());
+        }
         journey_tick(*state, now);
         if (now - state->last_heartbeat >= 5000) {
-            state->view->set_storage_text(brvd::log::state_label());
+            if (!state->storage_status_shown) {
+                state->view->set_storage_text(brvd::log::state_label());
+            }
             heartbeat(*state);
             state->last_heartbeat = now;
         }

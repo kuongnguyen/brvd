@@ -19,8 +19,13 @@ bool init();
 // Explicit formatted log entry written directly to the current Vgate session file (if mounted).
 void write_line(const char* tag, const char* message);
 
-// Flushes buffered log lines to flash (also called periodically by the background writer task).
+// Flushes buffered log lines and fsyncs FAT metadata to flash (also called periodically by writer_task).
 void flush();
+
+// Drains all queued ring-buffer logs to flash, writes a manual-save marker, fsyncs, and closes the active
+// FAT file handle so cutting vehicle/USB power immediately afterwards preserves 100% of log bytes.
+// Subsequent runtime logs automatically reopen the current session file if power remains on.
+bool save_now();
 
 // Current storage state for Settings UI / diagnostics.
 StorageState state();

@@ -1,3 +1,6 @@
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "vgate_logger.hpp"
 
 #include <algorithm>
@@ -181,9 +184,16 @@ unsigned find_next_index_locked() {
     return max_idx + 1;
 }
 
-void close_file_locked() {
+void sync_file_locked() {
     if (g_file) {
         std::fflush(g_file);
+        ::fsync(fileno(g_file));
+    }
+}
+
+void close_file_locked() {
+    if (g_file) {
+        sync_file_locked();
         std::fclose(g_file);
         g_file = nullptr;
     }
@@ -208,9 +218,38 @@ bool open_next_file_locked() {
     if (n > 0) {
         const std::size_t wrote = std::fwrite(header, 1, static_cast<std::size_t>(n), g_file);
         g_file_bytes += wrote;
-        std::fflush(g_file);
+        sync_file_locked();
     }
     return true;
+}
+
+bool ensure_current_file_locked() {
+    if (g_file) return true;
+    if (g_state.load() != StorageState::Recording) return false;
+    if (g_file_index == 0 || g_file_bytes >= kMaxFileBytes) {
+        return open_next_file_locked();
+    }
+    char path[64];
+    std::snprintf(path, sizeof(path), "%s/vgate_%03u.log", kMountPath, g_file_index);
+    g_file = std::fopen(path, "a");
+    return g_file != nullptr;
+}
+
+bool drain_ring_locked(char* chunk, std::size_t chunk_cap) {
+    bool wrote_any = false;
+    for (;;) {
+        const std::size_t got = ring_pop(chunk, chunk_cap);
+        if (got == 0) break;
+        if (g_file_index == 0 || g_file_bytes + got > kMaxFileBytes) {
+            if (!open_next_file_locked()) return false;
+        } else if (!ensure_current_file_locked()) {
+            return false;
+        }
+        const std::size_t wrote = std::fwrite(chunk, 1, got, g_file);
+        g_file_bytes += wrote;
+        wrote_any = true;
+    }
+    return wrote_any;
 }
 
 void on_msc_event(tinyusb_msc_storage_handle_t handle, tinyusb_msc_event_t* event, void*) {
@@ -286,8 +325,10 @@ void writer_task(void*) {
         if (xSemaphoreTake(g_file_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
             if (g_state.load() == StorageState::Recording) {
                 if (got > 0) {
-                    if (!g_file || g_file_bytes + got > kMaxFileBytes) {
+                    if (g_file_index == 0 || g_file_bytes + got > kMaxFileBytes) {
                         open_next_file_locked();
+                    } else {
+                        ensure_current_file_locked();
                     }
                     if (g_file) {
                         const std::size_t wrote = std::fwrite(chunk, 1, got, g_file);
@@ -296,8 +337,8 @@ void writer_task(void*) {
                     }
                 }
                 const std::int64_t now_ms = esp_timer_get_time() / 1000;
-                if (dirty && g_file && (now_ms - last_flush_ms >= 15000)) {
-                    std::fflush(g_file);
+                if (dirty && g_file && (now_ms - last_flush_ms >= 10000)) {
+                    sync_file_locked();
                     last_flush_ms = now_ms;
                     dirty = false;
                 }
@@ -393,10 +434,38 @@ void write_line(const char* tag, const char* message) {
 
 void flush() {
     if (!g_file_mutex || g_state.load() != StorageState::Recording) return;
-    if (xSemaphoreTake(g_file_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
-        if (g_file) std::fflush(g_file);
+    if (xSemaphoreTake(g_file_mutex, pdMS_TO_TICKS(300)) == pdTRUE) {
+        if (g_state.load() == StorageState::Recording) {
+            char chunk[512];
+            drain_ring_locked(chunk, sizeof(chunk));
+            sync_file_locked();
+        }
         xSemaphoreGive(g_file_mutex);
     }
+}
+
+bool save_now() {
+    if (!g_file_mutex || g_state.load() != StorageState::Recording) return false;
+    if (xSemaphoreTake(g_file_mutex, pdMS_TO_TICKS(1000)) != pdTRUE) return false;
+    bool ok = false;
+    if (g_state.load() == StorageState::Recording) {
+        char chunk[512];
+        drain_ring_locked(chunk, sizeof(chunk));
+        if (ensure_current_file_locked() && g_file) {
+            const unsigned long long ms = static_cast<unsigned long long>(esp_timer_get_time() / 1000);
+            char marker[96];
+            const int n = std::snprintf(marker, sizeof(marker),
+                                        "[%llu] BRVD_LOG: MANUAL_SAVE_FLUSH file=vgate_%03u.log\n",
+                                        ms, g_file_index);
+            if (n > 0) {
+                g_file_bytes += std::fwrite(marker, 1, static_cast<std::size_t>(n), g_file);
+            }
+            close_file_locked();
+            ok = true;
+        }
+    }
+    xSemaphoreGive(g_file_mutex);
+    return ok;
 }
 
 StorageState state() { return g_state.load(); }

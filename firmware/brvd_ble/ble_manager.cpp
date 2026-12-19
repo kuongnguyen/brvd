@@ -55,8 +55,12 @@ static constexpr uint16_t kCtsServiceUuid16 = 0x1805;
 static constexpr uint16_t kCtsCurrentTimeCharUuid16 = 0x2A2B;
 static constexpr uint16_t kWatchAppearance = 0x00C0;
 static constexpr std::uint32_t kPhoneBootWaitMs = 8000u;
-static constexpr std::uint32_t kPhoneBootReadGraceMs = 4000u;
+static constexpr std::uint32_t kPhoneBootReadGraceMs = 8000u;
 static constexpr std::uint32_t kPhoneManualPairWaitMs = 60000u;
+static constexpr unsigned kMaxPhoneCtsAttempts = 6u;
+static constexpr std::uint32_t kPhoneCtsRetryIntervalMs = 1000u;
+static constexpr std::uint32_t kPhoneSecFallbackMs = 1500u;
+static constexpr std::uint32_t kPhoneVgateDropWaitMs = 1500u;
 static constexpr std::int64_t kMinValidUtcEpochSec = 1735689600LL; // 2025-01-01 00:00:00 UTC
 static constexpr std::int64_t kIctOffsetSec = 7 * 3600LL;
 
@@ -105,12 +109,23 @@ static bool phone_start_pending = false;
 static bool phone_start_manual_arg = false;
 static bool phone_stop_pending = false;
 static bool phone_forget_pending = false;
+static bool phone_wait_vgate_drop = false;
+static bool phone_wait_vgate_manual = false;
+static std::uint32_t phone_wait_vgate_since_ms = 0;
+static bool phone_retry_pending = false;
+static std::uint32_t phone_retry_due_ms = 0;
+static bool phone_sec_fallback_armed = false;
+static std::uint32_t phone_sec_fallback_due_ms = 0;
 static std::uint32_t phone_started_ms = 0;
 static std::uint32_t phone_window_ms = kPhoneBootWaitMs;
 static char phone_detail[64]{};
 static ble_npl_event phone_start_event;
 static ble_npl_event phone_stop_event;
 static ble_npl_event phone_forget_event;
+static ble_npl_event phone_retry_event;
+#if BRVD_PHONE_CTS_ENABLED
+static void start_phone_window_on_host(bool manual_pairing);
+#endif
 
 // Shared GATT control/status (protected by registry_lock, short critical sections only).
 static GattPhase gatt_phase = GattPhase::Idle;
@@ -788,6 +803,8 @@ static int gap_event(struct ble_gap_event* event, void*)
 
     case BLE_GAP_EVENT_DISCONNECT: {
         const uint16_t dropped = event->disconnect.conn.conn_handle;
+        bool launch_phone_after_drop = false;
+        bool launch_phone_manual = false;
         if (dropped == gatt_conn_handle) {
             gatt_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             reset_gatt_handles();
@@ -804,6 +821,11 @@ static int gap_event(struct ble_gap_event* event, void*)
             } else if (prev != GattPhase::Idle) {
                 gatt_link = Link::Failed;
             }
+            if (phone_wait_vgate_drop) {
+                phone_wait_vgate_drop = false;
+                launch_phone_after_drop = phone_active;
+                launch_phone_manual = phone_wait_vgate_manual;
+            }
             portEXIT_CRITICAL(&registry_lock);
 
             if (prev == GattPhase::Ready) {
@@ -817,6 +839,11 @@ static int gap_event(struct ble_gap_event* event, void*)
             }
         }
         ESP_LOGI(TAG, "GATT_DISCONNECT reason=%d", event->disconnect.reason);
+#if BRVD_PHONE_CTS_ENABLED
+        if (launch_phone_after_drop) {
+            start_phone_window_on_host(launch_phone_manual);
+        }
+#endif
         break;
     }
 
@@ -941,7 +968,7 @@ static void start_disconnect(ble_npl_event*) {
     reset_gatt_handles();
     if (gatt_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
         const int rc = ble_gap_terminate(gatt_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
-        if (rc != 0) {
+        if (rc != 0 && rc != BLE_HS_EALREADY) {
             gatt_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             portENTER_CRITICAL(&registry_lock);
             gatt_phase = GattPhase::Idle;
@@ -1403,10 +1430,40 @@ static uint16_t phone_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static uint16_t phone_cts_svc_start = 0;
 static uint16_t phone_cts_svc_end = 0;
 static uint16_t phone_cts_chr_handle = 0;
+static uint16_t phone_cts_chr_end_handle = 0;
+static uint8_t phone_cts_chr_props = 0;
+static uint16_t phone_cts_cccd_handle = 0;
+static uint16_t phone_ancs_svc_start = 0;
+static uint16_t phone_ancs_svc_end = 0;
+static uint16_t phone_ancs_notif_handle = 0;
+static uint16_t phone_ancs_notif_end_handle = 0;
+static uint8_t phone_ancs_notif_props = 0;
+static uint16_t phone_ancs_cccd_handle = 0;
+static unsigned phone_cts_attempts = 0;
+static bool phone_cts_in_flight = false;
+static bool phone_post_sync_subscribing = false;
 static bool phone_synced_this_session = false;
 static bool phone_keep_window_on_drop = false;
 static bool phone_timeout_triggered = false;
 static PhoneSync phone_closing_outcome = PhoneSync::Failed;
+
+static void reset_phone_gatt_state() {
+    phone_cts_svc_start = 0;
+    phone_cts_svc_end = 0;
+    phone_cts_chr_handle = 0;
+    phone_cts_chr_end_handle = 0;
+    phone_cts_chr_props = 0;
+    phone_cts_cccd_handle = 0;
+    phone_ancs_svc_start = 0;
+    phone_ancs_svc_end = 0;
+    phone_ancs_notif_handle = 0;
+    phone_ancs_notif_end_handle = 0;
+    phone_ancs_notif_props = 0;
+    phone_ancs_cccd_handle = 0;
+    phone_cts_attempts = 0;
+    phone_cts_in_flight = false;
+    phone_post_sync_subscribing = false;
+}
 
 static bool load_nvs_phone_bond_flag() {
     nvs_handle_t handle = 0;
@@ -1440,6 +1497,7 @@ static bool refresh_phone_bonded_on_host() {
 }
 
 static ble_uuid128_t make_ancs_uuid128() {
+    // 7905F431-B5CE-4E99-A40F-4B1E122D00D0 (little-endian)
     static constexpr uint8_t kAncsBytes[16] = {
         0xd0, 0x00, 0x2d, 0x12, 0x1e, 0x4b, 0x0f, 0xa4,
         0x99, 0x4e, 0xce, 0xb5, 0x31, 0xf4, 0x05, 0x79
@@ -1450,9 +1508,28 @@ static ble_uuid128_t make_ancs_uuid128() {
     return uuid;
 }
 
+static bool is_ancs_notif_src_uuid(const ble_uuid_t* uuid) {
+    // 9FBF120D-6301-42D9-8C58-25E699A21DBD (little-endian)
+    static constexpr uint8_t kAncsNotifSrcBytes[16] = {
+        0xbd, 0x1d, 0xa2, 0x99, 0xe6, 0x25, 0x58, 0x8c,
+        0xd9, 0x42, 0x01, 0x63, 0x0d, 0x12, 0xbf, 0x9f
+    };
+    if (!uuid || uuid->type != BLE_UUID_TYPE_128) return false;
+    const auto* u128 = reinterpret_cast<const ble_uuid128_t*>(uuid);
+    return std::memcmp(u128->value, kAncsNotifSrcBytes, sizeof(kAncsNotifSrcBytes)) == 0;
+}
+
 static int phone_gap_event(struct ble_gap_event* event, void* arg);
 
 static void finish_phone_window_on_host(PhoneSync final_state, const char* detail) {
+    phone_cts_in_flight = false;
+    phone_post_sync_subscribing = false;
+    portENTER_CRITICAL(&registry_lock);
+    phone_wait_vgate_drop = false;
+    phone_retry_due_ms = 0;
+    phone_sec_fallback_armed = false;
+    portEXIT_CRITICAL(&registry_lock);
+
     if (ble_gap_adv_active()) {
         (void)ble_gap_adv_stop();
     }
@@ -1461,7 +1538,7 @@ static void finish_phone_window_on_host(PhoneSync final_state, const char* detai
         phone_closing_outcome = final_state;
         if (detail) set_phone_detail(detail);
         const int rc = ble_gap_terminate(phone_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
-        if (rc == 0) {
+        if (rc == 0 || rc == BLE_HS_EALREADY) {
             return; // Wait for BLE_GAP_EVENT_DISCONNECT before handing BLE to Vgate.
         }
         phone_conn_handle = BLE_HS_CONN_HANDLE_NONE;
@@ -1568,9 +1645,7 @@ static bool start_phone_advertising_on_host(int32_t duration_ms) {
 static void start_phone_window_on_host(bool manual_pairing) {
     const std::uint32_t now = current_ms();
     const std::uint32_t window = manual_pairing ? kPhoneManualPairWaitMs : kPhoneBootWaitMs;
-    phone_cts_svc_start = 0;
-    phone_cts_svc_end = 0;
-    phone_cts_chr_handle = 0;
+    reset_phone_gatt_state();
     phone_synced_this_session = false;
     phone_keep_window_on_drop = manual_pairing;
     phone_closing_outcome = PhoneSync::TimedOut;
@@ -1582,6 +1657,9 @@ static void start_phone_window_on_host(bool manual_pairing) {
     std::snprintf(copy, sizeof(copy), "%s", initial_detail);
 
     portENTER_CRITICAL(&registry_lock);
+    phone_wait_vgate_drop = false;
+    phone_retry_due_ms = 0;
+    phone_sec_fallback_armed = false;
     phone_active = true;
     phone_manual = manual_pairing;
     phone_state = manual_pairing ? PhoneSync::Pairing : PhoneSync::WaitingBoot;
@@ -1595,26 +1673,173 @@ static void start_phone_window_on_host(bool manual_pairing) {
     }
 }
 
-static int on_phone_cts_read(uint16_t conn_handle,
-                             const struct ble_gatt_error* error,
-                             struct ble_gatt_attr* attr,
-                             void*) {
+// Post-sync sequential CCCD (0x2902 = 0x0001) subscriptions on CTS 0x2A2B and ANCS Notification
+// Source (9FBF120D-6301-42D9-8C58-25E699A21DBD) so iOS bluetoothd maintains background auto-reconnect
+// on future ignition cycles. Any missing service/CCCD or denied permission is non-fatal.
+static int on_phone_ancs_cccd_written(uint16_t conn_handle,
+                                      const struct ble_gatt_error* error,
+                                      struct ble_gatt_attr*,
+                                      void*) {
     if (conn_handle != phone_conn_handle) return 0;
-    if (!error || error->status != 0 || !attr || !attr->om) {
-        ESP_LOGW(TAG, "PHONE_CTS_READ FAIL status=%u", error ? error->status : 0xFFFFu);
-        finish_phone_window_on_host(PhoneSync::Failed, "ERR: CTS 0x2A2B read failed");
+    ESP_LOGI(TAG, "PHONE_ANCS_CCCD status=%u", error ? error->status : 0xFFFFu);
+    finish_phone_window_on_host(PhoneSync::Synced, nullptr);
+    return 0;
+}
+
+static int on_phone_ancs_dsc_discovered(uint16_t conn_handle,
+                                        const struct ble_gatt_error* error,
+                                        uint16_t,
+                                        const struct ble_gatt_dsc* dsc,
+                                        void*) {
+    if (conn_handle != phone_conn_handle) return 0;
+    if (error && error->status == 0 && dsc) {
+        if (ble_uuid_u16(&dsc->uuid.u) == BLE_GATT_DSC_CLT_CFG_UUID16) {
+            phone_ancs_cccd_handle = dsc->handle;
+        }
         return 0;
     }
+    if (error && error->status == BLE_HS_EDONE && phone_ancs_cccd_handle != 0) {
+        static constexpr uint8_t kNotifyEnable[2] = {0x01, 0x00};
+        if (ble_gattc_write_flat(conn_handle, phone_ancs_cccd_handle,
+                                 kNotifyEnable, sizeof(kNotifyEnable),
+                                 on_phone_ancs_cccd_written, nullptr) == 0) {
+            return 0;
+        }
+    }
+    finish_phone_window_on_host(PhoneSync::Synced, nullptr);
+    return 0;
+}
 
-    uint8_t raw[10]{};
-    const uint16_t pkt_len = OS_MBUF_PKTLEN(attr->om);
-    const uint16_t copy_len = pkt_len > sizeof(raw) ? static_cast<uint16_t>(sizeof(raw)) : pkt_len;
-    std::int64_t utc_epoch = 0;
-    if (copy_len < 7 || os_mbuf_copydata(attr->om, 0, copy_len, raw) != 0 ||
-        !brvd_ble_parse_cts_time(raw, copy_len, utc_epoch)) {
-        ESP_LOGW(TAG, "PHONE_CTS_PARSE FAIL len=%u", pkt_len);
-        finish_phone_window_on_host(PhoneSync::Failed, "ERR: Invalid CTS time payload");
+static int on_phone_ancs_chr_discovered(uint16_t conn_handle,
+                                        const struct ble_gatt_error* error,
+                                        const struct ble_gatt_chr* chr,
+                                        void*) {
+    if (conn_handle != phone_conn_handle) return 0;
+    if (error && error->status == 0 && chr) {
+        if (phone_ancs_notif_handle != 0 && chr->def_handle > phone_ancs_notif_handle &&
+            static_cast<uint16_t>(chr->def_handle - 1) < phone_ancs_notif_end_handle) {
+            phone_ancs_notif_end_handle = static_cast<uint16_t>(chr->def_handle - 1);
+        }
+        if (is_ancs_notif_src_uuid(&chr->uuid.u)) {
+            phone_ancs_notif_handle = chr->val_handle;
+            phone_ancs_notif_end_handle = phone_ancs_svc_end;
+            phone_ancs_notif_props = chr->properties;
+        }
         return 0;
+    }
+    if (error && error->status == BLE_HS_EDONE &&
+        phone_ancs_notif_handle != 0 &&
+        (phone_ancs_notif_props & BLE_GATT_CHR_PROP_NOTIFY) != 0 &&
+        phone_ancs_notif_handle < phone_ancs_notif_end_handle) {
+        phone_ancs_cccd_handle = 0;
+        if (ble_gattc_disc_all_dscs(conn_handle, phone_ancs_notif_handle, phone_ancs_notif_end_handle,
+                                    on_phone_ancs_dsc_discovered, nullptr) == 0) {
+            return 0;
+        }
+    }
+    finish_phone_window_on_host(PhoneSync::Synced, nullptr);
+    return 0;
+}
+
+static int on_phone_ancs_svc_discovered(uint16_t conn_handle,
+                                        const struct ble_gatt_error* error,
+                                        const struct ble_gatt_svc* service,
+                                        void*) {
+    if (conn_handle != phone_conn_handle) return 0;
+    if (error && error->status == 0 && service) {
+        phone_ancs_svc_start = service->start_handle;
+        phone_ancs_svc_end = service->end_handle;
+        return 0;
+    }
+    if (error && error->status == BLE_HS_EDONE &&
+        phone_ancs_svc_start != 0 && phone_ancs_svc_end >= phone_ancs_svc_start) {
+        phone_ancs_notif_handle = 0;
+        phone_ancs_notif_end_handle = 0;
+        phone_ancs_notif_props = 0;
+        if (ble_gattc_disc_all_chrs(conn_handle, phone_ancs_svc_start, phone_ancs_svc_end,
+                                    on_phone_ancs_chr_discovered, nullptr) == 0) {
+            return 0;
+        }
+    }
+    finish_phone_window_on_host(PhoneSync::Synced, nullptr);
+    return 0;
+}
+
+static void start_phone_ancs_subscribe(uint16_t conn_handle) {
+    if (conn_handle == BLE_HS_CONN_HANDLE_NONE) {
+        finish_phone_window_on_host(PhoneSync::Synced, nullptr);
+        return;
+    }
+    phone_ancs_svc_start = 0;
+    phone_ancs_svc_end = 0;
+    const ble_uuid128_t ancs_uuid = make_ancs_uuid128();
+    if (ble_gattc_disc_svc_by_uuid(conn_handle, &ancs_uuid.u,
+                                   on_phone_ancs_svc_discovered, nullptr) != 0) {
+        finish_phone_window_on_host(PhoneSync::Synced, nullptr);
+    }
+}
+
+static int on_phone_cts_cccd_written(uint16_t conn_handle,
+                                     const struct ble_gatt_error* error,
+                                     struct ble_gatt_attr*,
+                                     void*) {
+    if (conn_handle != phone_conn_handle) return 0;
+    ESP_LOGI(TAG, "PHONE_CTS_CCCD status=%u", error ? error->status : 0xFFFFu);
+    start_phone_ancs_subscribe(conn_handle);
+    return 0;
+}
+
+static int on_phone_cts_dsc_discovered(uint16_t conn_handle,
+                                       const struct ble_gatt_error* error,
+                                       uint16_t,
+                                       const struct ble_gatt_dsc* dsc,
+                                       void*) {
+    if (conn_handle != phone_conn_handle) return 0;
+    if (error && error->status == 0 && dsc) {
+        if (ble_uuid_u16(&dsc->uuid.u) == BLE_GATT_DSC_CLT_CFG_UUID16) {
+            phone_cts_cccd_handle = dsc->handle;
+        }
+        return 0;
+    }
+    if (error && error->status == BLE_HS_EDONE && phone_cts_cccd_handle != 0) {
+        static constexpr uint8_t kNotifyEnable[2] = {0x01, 0x00};
+        if (ble_gattc_write_flat(conn_handle, phone_cts_cccd_handle,
+                                 kNotifyEnable, sizeof(kNotifyEnable),
+                                 on_phone_cts_cccd_written, nullptr) == 0) {
+            return 0;
+        }
+    }
+    start_phone_ancs_subscribe(conn_handle);
+    return 0;
+}
+
+static void start_phone_post_sync_subscriptions(uint16_t conn_handle) {
+    phone_cts_in_flight = false;
+    if (conn_handle == BLE_HS_CONN_HANDLE_NONE) {
+        finish_phone_window_on_host(PhoneSync::Synced, nullptr);
+        return;
+    }
+    phone_post_sync_subscribing = true;
+    if (phone_cts_chr_handle != 0 &&
+        (phone_cts_chr_props & BLE_GATT_CHR_PROP_NOTIFY) != 0 &&
+        phone_cts_chr_handle < phone_cts_chr_end_handle) {
+        phone_cts_cccd_handle = 0;
+        if (ble_gattc_disc_all_dscs(conn_handle, phone_cts_chr_handle, phone_cts_chr_end_handle,
+                                    on_phone_cts_dsc_discovered, nullptr) == 0) {
+            return;
+        }
+    }
+    start_phone_ancs_subscribe(conn_handle);
+}
+
+static bool record_phone_cts_mbuf(const os_mbuf* om, uint16_t& out_pkt_len) {
+    out_pkt_len = om ? OS_MBUF_PKTLEN(om) : 0;
+    uint8_t raw[10]{};
+    const uint16_t copy_len = out_pkt_len > sizeof(raw) ? static_cast<uint16_t>(sizeof(raw)) : out_pkt_len;
+    std::int64_t utc_epoch = 0;
+    if (!om || copy_len < 7 || os_mbuf_copydata(om, 0, copy_len, raw) != 0 ||
+        !brvd_ble_parse_cts_time(raw, copy_len, utc_epoch)) {
+        return false;
     }
 
     write_system_clock_utc(utc_epoch);
@@ -1628,15 +1853,75 @@ static int on_phone_cts_read(uint16_t conn_handle,
     portENTER_CRITICAL(&registry_lock);
     phone_bonded = true;
     phone_time_synced = true;
+    phone_retry_due_ms = 0;
+    phone_sec_fallback_armed = false;
     std::memcpy(phone_detail, detail, sizeof(phone_detail));
     portEXIT_CRITICAL(&registry_lock);
 
     phone_synced_this_session = true;
     phone_keep_window_on_drop = false;
     ESP_LOGI(TAG, "PHONE_TIME_SYNC PASS ict=%s", formatted);
+    return true;
+}
 
-    // Immediately disconnect from iPhone so BLE opens Vgate session next.
-    finish_phone_window_on_host(PhoneSync::Synced, nullptr);
+static void schedule_phone_cts_retry_or_fail(uint16_t status, const char* fail_detail) {
+    phone_cts_in_flight = false;
+    if (phone_synced_this_session) {
+        if (!phone_post_sync_subscribing) {
+            start_phone_post_sync_subscriptions(phone_conn_handle);
+        }
+        return;
+    }
+    if (phone_conn_handle == BLE_HS_CONN_HANDLE_NONE) {
+        return;
+    }
+
+    ++phone_cts_attempts;
+    if (phone_cts_attempts < kMaxPhoneCtsAttempts) {
+        const uint16_t att_err = status & 0xFFu;
+        if (att_err == 0x05u || att_err == 0x08u || att_err == 0x0Fu) {
+            (void)ble_gap_security_initiate(phone_conn_handle);
+        }
+        set_phone_detail("Waiting iOS CTS ready - retrying...");
+        const std::uint32_t due = current_ms() + kPhoneCtsRetryIntervalMs;
+        portENTER_CRITICAL(&registry_lock);
+        phone_retry_due_ms = due;
+        portEXIT_CRITICAL(&registry_lock);
+        ESP_LOGW(TAG, "PHONE_CTS_RETRY attempt=%u/%u status=0x%x",
+                 phone_cts_attempts, kMaxPhoneCtsAttempts, status);
+        return;
+    }
+
+    finish_phone_window_on_host(PhoneSync::Failed, fail_detail);
+}
+
+static int on_phone_cts_read(uint16_t conn_handle,
+                             const struct ble_gatt_error* error,
+                             struct ble_gatt_attr* attr,
+                             void*) {
+    if (conn_handle != phone_conn_handle) return 0;
+    if (phone_synced_this_session) {
+        if (!phone_post_sync_subscribing) {
+            start_phone_post_sync_subscriptions(conn_handle);
+        }
+        return 0;
+    }
+    if (!error || error->status != 0 || !attr || !attr->om) {
+        const uint16_t st = error ? error->status : 0xFFFFu;
+        ESP_LOGW(TAG, "PHONE_CTS_READ FAIL status=%u", st);
+        schedule_phone_cts_retry_or_fail(st, "ERR: CTS 0x2A2B read failed");
+        return 0;
+    }
+
+    uint16_t pkt_len = 0;
+    if (!record_phone_cts_mbuf(attr->om, pkt_len)) {
+        ESP_LOGW(TAG, "PHONE_CTS_PARSE FAIL len=%u", pkt_len);
+        schedule_phone_cts_retry_or_fail(0xFFFEu, "ERR: Invalid CTS time payload");
+        return 0;
+    }
+
+    // Subscribe CTS/ANCS CCCDs for future background auto-reconnect, then disconnect -> Vgate.
+    start_phone_post_sync_subscriptions(conn_handle);
     return 0;
 }
 
@@ -1646,25 +1931,36 @@ static int on_phone_cts_chr_discovered(uint16_t conn_handle,
                                        void*) {
     if (conn_handle != phone_conn_handle) return 0;
     if (error && error->status == 0 && chr) {
+        if (phone_cts_chr_handle != 0 && chr->def_handle > phone_cts_chr_handle &&
+            static_cast<uint16_t>(chr->def_handle - 1) < phone_cts_chr_end_handle) {
+            phone_cts_chr_end_handle = static_cast<uint16_t>(chr->def_handle - 1);
+        }
         if (ble_uuid_u16(&chr->uuid.u) == kCtsCurrentTimeCharUuid16) {
             phone_cts_chr_handle = chr->val_handle;
+            phone_cts_chr_end_handle = phone_cts_svc_end;
+            phone_cts_chr_props = chr->properties;
         }
         return 0;
     }
     if (!error || error->status != BLE_HS_EDONE) {
-        ESP_LOGW(TAG, "PHONE_CTS_CHR FAIL status=%u", error ? error->status : 0xFFFFu);
-        finish_phone_window_on_host(PhoneSync::Failed, "ERR: CTS characteristic discovery");
+        const uint16_t st = error ? error->status : 0xFFFFu;
+        ESP_LOGW(TAG, "PHONE_CTS_CHR FAIL status=%u", st);
+        schedule_phone_cts_retry_or_fail(st, "ERR: CTS characteristic discovery");
         return 0;
     }
     if (phone_cts_chr_handle == 0) {
         ESP_LOGW(TAG, "PHONE_CTS_2A2B MISSING");
-        finish_phone_window_on_host(PhoneSync::Failed, "ERR: CTS 0x2A2B missing on phone");
+        schedule_phone_cts_retry_or_fail(0xFFFDu, "ERR: CTS 0x2A2B missing on phone");
+        return 0;
+    }
+    if (phone_synced_this_session) {
+        start_phone_post_sync_subscriptions(conn_handle);
         return 0;
     }
     const int rc = ble_gattc_read(conn_handle, phone_cts_chr_handle, on_phone_cts_read, nullptr);
     if (rc != 0) {
         ESP_LOGW(TAG, "PHONE_CTS_READ_START FAIL rc=%d", rc);
-        finish_phone_window_on_host(PhoneSync::Failed, "ERR: CTS read start failed");
+        schedule_phone_cts_retry_or_fail(static_cast<uint16_t>(rc), "ERR: CTS read start failed");
     }
     return 0;
 }
@@ -1680,34 +1976,45 @@ static int on_phone_cts_svc_discovered(uint16_t conn_handle,
         return 0;
     }
     if (!error || error->status != BLE_HS_EDONE) {
-        ESP_LOGW(TAG, "PHONE_CTS_SVC FAIL status=%u", error ? error->status : 0xFFFFu);
-        finish_phone_window_on_host(PhoneSync::Failed, "ERR: CTS service discovery");
+        const uint16_t st = error ? error->status : 0xFFFFu;
+        ESP_LOGW(TAG, "PHONE_CTS_SVC FAIL status=%u", st);
+        schedule_phone_cts_retry_or_fail(st, "ERR: CTS service discovery");
         return 0;
     }
     if (phone_cts_svc_start == 0 || phone_cts_svc_end < phone_cts_svc_start) {
         ESP_LOGW(TAG, "PHONE_CTS_1805 MISSING");
-        finish_phone_window_on_host(PhoneSync::Failed, "ERR: CTS 0x1805 missing on phone");
+        schedule_phone_cts_retry_or_fail(0xFFFCu, "ERR: CTS 0x1805 missing on phone");
         return 0;
     }
     const int rc = ble_gattc_disc_all_chrs(conn_handle, phone_cts_svc_start, phone_cts_svc_end,
                                            on_phone_cts_chr_discovered, nullptr);
     if (rc != 0) {
         ESP_LOGW(TAG, "PHONE_CTS_CHR_START FAIL rc=%d", rc);
-        finish_phone_window_on_host(PhoneSync::Failed, "ERR: CTS chr start failed");
+        schedule_phone_cts_retry_or_fail(static_cast<uint16_t>(rc), "ERR: CTS chr start failed");
     }
     return 0;
 }
 
 static void start_phone_cts_discovery(uint16_t conn_handle) {
+    if (conn_handle == BLE_HS_CONN_HANDLE_NONE || phone_cts_in_flight || phone_post_sync_subscribing) {
+        return;
+    }
     phone_cts_svc_start = 0;
     phone_cts_svc_end = 0;
     phone_cts_chr_handle = 0;
+    phone_cts_chr_end_handle = 0;
+    phone_cts_chr_props = 0;
+    phone_cts_cccd_handle = 0;
+    phone_cts_in_flight = true;
+    portENTER_CRITICAL(&registry_lock);
+    phone_retry_due_ms = 0;
+    portEXIT_CRITICAL(&registry_lock);
     set_phone_detail("Reading iPhone time (0x1805)...");
     const ble_uuid16_t cts_uuid = make_uuid16(kCtsServiceUuid16);
     const int rc = ble_gattc_disc_svc_by_uuid(conn_handle, &cts_uuid.u, on_phone_cts_svc_discovered, nullptr);
     if (rc != 0) {
         ESP_LOGW(TAG, "PHONE_CTS_SVC_START FAIL rc=%d", rc);
-        finish_phone_window_on_host(PhoneSync::Failed, "ERR: CTS svc start failed");
+        schedule_phone_cts_retry_or_fail(static_cast<uint16_t>(rc), "ERR: CTS svc start failed");
     }
 }
 
@@ -1724,6 +2031,8 @@ static int phone_gap_event(struct ble_gap_event* event, void*) {
         still_active = phone_active;
         if (still_active) {
             phone_state = PhoneSync::ReadingTime;
+            phone_retry_due_ms = 0;
+            phone_sec_fallback_armed = false;
         }
         portEXIT_CRITICAL(&registry_lock);
         if (!still_active) {
@@ -1732,6 +2041,7 @@ static int phone_gap_event(struct ble_gap_event* event, void*) {
         }
 
         phone_conn_handle = event->connect.conn_handle;
+        reset_phone_gatt_state();
         set_phone_detail("iPhone connected - securing...");
         ESP_LOGI(TAG, "PHONE_CONNECT PASS handle=%u", phone_conn_handle);
 
@@ -1745,6 +2055,23 @@ static int phone_gap_event(struct ble_gap_event* event, void*) {
             return 0;
         }
 
+        // If NimBLE already holds a phone bond, iOS Central automatically sends LL_START_ENC_REQ
+        // on reconnect; sending a Slave SMP Security Request immediately collides on iOS (status=13).
+        // Defer ble_gap_security_initiate by 1500 ms so automatic encryption wins cleanly while
+        // still popping up pairing if iOS forgot its bond.
+        ble_addr_t bonded_peers[8]{};
+        int bonded_count = 0;
+        if (ble_store_util_bonded_peers(bonded_peers, &bonded_count, 8) == 0 && bonded_count > 0) {
+            const std::uint32_t fallback_due = current_ms() + kPhoneSecFallbackMs;
+            portENTER_CRITICAL(&registry_lock);
+            phone_sec_fallback_armed = true;
+            phone_sec_fallback_due_ms = fallback_due;
+            portEXIT_CRITICAL(&registry_lock);
+            ESP_LOGI(TAG, "PHONE_SEC_WAIT_CENTRAL bonds=%d timeout_ms=%" PRIu32,
+                     bonded_count, kPhoneSecFallbackMs);
+            return 0;
+        }
+
         const int rc = ble_gap_security_initiate(phone_conn_handle);
         if (rc != 0 && rc != BLE_HS_EALREADY) {
             ESP_LOGW(TAG, "PHONE_SEC_INIT rc=%d; attempting direct CTS read", rc);
@@ -1755,6 +2082,9 @@ static int phone_gap_event(struct ble_gap_event* event, void*) {
 
     case BLE_GAP_EVENT_ENC_CHANGE: {
         if (event->enc_change.conn_handle != phone_conn_handle) return 0;
+        portENTER_CRITICAL(&registry_lock);
+        phone_sec_fallback_armed = false;
+        portEXIT_CRITICAL(&registry_lock);
         if (event->enc_change.status != 0) {
             ESP_LOGW(TAG, "PHONE_ENC_CHANGE FAIL status=%d", event->enc_change.status);
             finish_phone_window_on_host(PhoneSync::Failed, "Phone pairing declined or key mismatch");
@@ -1765,7 +2095,22 @@ static int phone_gap_event(struct ble_gap_event* event, void*) {
         phone_bonded = true;
         portEXIT_CRITICAL(&registry_lock);
         ESP_LOGI(TAG, "PHONE_ENC_CHANGE PASS handle=%u", phone_conn_handle);
-        start_phone_cts_discovery(phone_conn_handle);
+        if (!phone_synced_this_session && !phone_cts_in_flight && !phone_post_sync_subscribing) {
+            start_phone_cts_discovery(phone_conn_handle);
+        }
+        return 0;
+    }
+
+    case BLE_GAP_EVENT_NOTIFY_RX: {
+        if (event->notify_rx.conn_handle != phone_conn_handle || phone_synced_this_session) return 0;
+        if (phone_cts_chr_handle != 0 && event->notify_rx.attr_handle == phone_cts_chr_handle &&
+            event->notify_rx.om != nullptr) {
+            uint16_t pkt_len = 0;
+            if (record_phone_cts_mbuf(event->notify_rx.om, pkt_len) &&
+                !phone_cts_in_flight && !phone_post_sync_subscribing) {
+                start_phone_post_sync_subscriptions(phone_conn_handle);
+            }
+        }
         return 0;
     }
 
@@ -1796,6 +2141,12 @@ static int phone_gap_event(struct ble_gap_event* event, void*) {
     case BLE_GAP_EVENT_DISCONNECT: {
         if (event->disconnect.conn.conn_handle != phone_conn_handle) return 0;
         phone_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+        phone_cts_in_flight = false;
+        phone_post_sync_subscribing = false;
+        portENTER_CRITICAL(&registry_lock);
+        phone_retry_due_ms = 0;
+        phone_sec_fallback_armed = false;
+        portEXIT_CRITICAL(&registry_lock);
         ESP_LOGI(TAG, "PHONE_DISCONNECT reason=%d synced=%d",
                  event->disconnect.reason, phone_synced_this_session ? 1 : 0);
 
@@ -1853,12 +2204,24 @@ static void handle_phone_start(ble_npl_event*) {
     reset_gatt_handles();
     if (gatt_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
         const int rc = ble_gap_terminate(gatt_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
-        if (rc != 0) {
-            gatt_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+        if (rc == 0 || rc == BLE_HS_EALREADY) {
+            // Defer phone advertising until BLE_GAP_EVENT_DISCONNECT confirms Vgate link closed.
+            const std::uint32_t wait_since = current_ms();
+            portENTER_CRITICAL(&registry_lock);
+            clear_obd_session_locked();
+            gatt_phase = GattPhase::Disconnecting;
+            gatt_link = Link::Disconnected;
+            phone_wait_vgate_drop = true;
+            phone_wait_vgate_manual = manual;
+            phone_wait_vgate_since_ms = wait_since;
+            portEXIT_CRITICAL(&registry_lock);
+            set_phone_detail("Closing Vgate link...");
+            return;
         }
+        gatt_conn_handle = BLE_HS_CONN_HANDLE_NONE;
         portENTER_CRITICAL(&registry_lock);
         clear_obd_session_locked();
-        gatt_phase = (gatt_conn_handle != BLE_HS_CONN_HANDLE_NONE) ? GattPhase::Disconnecting : GattPhase::Idle;
+        gatt_phase = GattPhase::Idle;
         gatt_link = Link::Disconnected;
         portEXIT_CRITICAL(&registry_lock);
     } else {
@@ -1877,6 +2240,69 @@ static void handle_phone_start(ble_npl_event*) {
     start_phone_window_on_host(manual);
 }
 
+static void handle_phone_retry(ble_npl_event*) {
+    const std::uint32_t now = current_ms();
+    bool active_now = false;
+    bool vgate_drop_timeout = false;
+    bool vgate_drop_manual = true;
+    bool sec_fallback_due = false;
+    bool cts_retry_due = false;
+
+    portENTER_CRITICAL(&registry_lock);
+    phone_retry_pending = false;
+    active_now = phone_active;
+    if (active_now) {
+        if (phone_wait_vgate_drop && now - phone_wait_vgate_since_ms >= kPhoneVgateDropWaitMs) {
+            phone_wait_vgate_drop = false;
+            vgate_drop_timeout = true;
+            vgate_drop_manual = phone_wait_vgate_manual;
+        }
+        if (phone_sec_fallback_armed && static_cast<std::int32_t>(now - phone_sec_fallback_due_ms) >= 0) {
+            phone_sec_fallback_armed = false;
+            sec_fallback_due = true;
+        }
+        if (phone_retry_due_ms != 0 && static_cast<std::int32_t>(now - phone_retry_due_ms) >= 0) {
+            phone_retry_due_ms = 0;
+            cts_retry_due = true;
+        }
+    } else {
+        phone_wait_vgate_drop = false;
+        phone_sec_fallback_armed = false;
+        phone_retry_due_ms = 0;
+    }
+    portEXIT_CRITICAL(&registry_lock);
+
+    if (!active_now) return;
+
+    if (vgate_drop_timeout) {
+        gatt_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+        portENTER_CRITICAL(&registry_lock);
+        gatt_phase = GattPhase::Idle;
+        portEXIT_CRITICAL(&registry_lock);
+        ESP_LOGW(TAG, "PHONE_VGATE_DROP_TIMEOUT -> starting phone advertise");
+        start_phone_window_on_host(vgate_drop_manual);
+        return;
+    }
+
+    if (sec_fallback_due && phone_conn_handle != BLE_HS_CONN_HANDLE_NONE && !phone_synced_this_session) {
+        struct ble_gap_conn_desc desc{};
+        if (ble_gap_conn_find(phone_conn_handle, &desc) == 0 && desc.sec_state.encrypted) {
+            start_phone_cts_discovery(phone_conn_handle);
+        } else {
+            ESP_LOGI(TAG, "PHONE_SEC_FALLBACK_INIT handle=%u", phone_conn_handle);
+            const int rc = ble_gap_security_initiate(phone_conn_handle);
+            if (rc != 0 && rc != BLE_HS_EALREADY) {
+                start_phone_cts_discovery(phone_conn_handle);
+            }
+        }
+    }
+
+    if (cts_retry_due && phone_conn_handle != BLE_HS_CONN_HANDLE_NONE &&
+        !phone_synced_this_session && !phone_cts_in_flight && !phone_post_sync_subscribing) {
+        start_phone_cts_discovery(phone_conn_handle);
+    }
+}
+
 static void handle_phone_stop(ble_npl_event*) {
     bool timed_out = false;
     bool active_now = false;
@@ -1886,6 +2312,9 @@ static void handle_phone_stop(ble_npl_event*) {
         return;
     }
     phone_stop_pending = false;
+    phone_wait_vgate_drop = false;
+    phone_retry_due_ms = 0;
+    phone_sec_fallback_armed = false;
     timed_out = phone_timeout_triggered;
     phone_timeout_triggered = false;
     active_now = phone_active;
@@ -1908,6 +2337,9 @@ static void handle_phone_forget(ble_npl_event*) {
         return;
     }
     phone_forget_pending = false;
+    phone_wait_vgate_drop = false;
+    phone_retry_due_ms = 0;
+    phone_sec_fallback_armed = false;
     portEXIT_CRITICAL(&registry_lock);
 
     finish_phone_window_on_host(PhoneSync::Idle, "Phone unpaired");
@@ -1962,9 +2394,7 @@ PhoneTimeStatus brvd_ble_phone_time_status() {
     const std::uint32_t now = current_ms();
     PhoneTimeStatus out{};
     portENTER_CRITICAL(&registry_lock);
-    if (clock_ok) {
-        phone_time_synced = true;
-    }
+    phone_time_synced = clock_ok;
     out.state = phone_state;
     out.active = phone_active;
     out.bonded = phone_bonded;
@@ -1999,6 +2429,8 @@ bool brvd_ble_start_phone_sync(bool manual_pairing) {
     phone_state = manual_pairing ? PhoneSync::Pairing : PhoneSync::WaitingBoot;
     phone_started_ms = now;
     phone_window_ms = manual_pairing ? kPhoneManualPairWaitMs : kPhoneBootWaitMs;
+    phone_retry_due_ms = 0;
+    phone_sec_fallback_armed = false;
     if (!phone_start_pending) {
         phone_start_pending = true;
         enqueue = true;
@@ -2019,6 +2451,9 @@ void brvd_ble_stop_phone_sync() {
     bool enqueue = false;
     portENTER_CRITICAL(&registry_lock);
     phone_start_pending = false;
+    phone_wait_vgate_drop = false;
+    phone_retry_due_ms = 0;
+    phone_sec_fallback_armed = false;
     if (phone_active && !phone_stop_pending) {
         phone_stop_pending = true;
         phone_timeout_triggered = false;
@@ -2036,6 +2471,9 @@ void brvd_ble_forget_phone() {
     bool enqueue = false;
     portENTER_CRITICAL(&registry_lock);
     phone_start_pending = false;
+    phone_wait_vgate_drop = false;
+    phone_retry_due_ms = 0;
+    phone_sec_fallback_armed = false;
     if (host_synced && radio != Radio::Unavailable) {
         if (!phone_forget_pending) {
             phone_forget_pending = true;
@@ -2055,21 +2493,36 @@ void brvd_ble_forget_phone() {
 
 void brvd_ble_phone_sync_tick(std::uint32_t now_ms) {
 #if BRVD_PHONE_CTS_ENABLED
-    bool enqueue = false;
+    bool enqueue_stop = false;
+    bool enqueue_retry = false;
     portENTER_CRITICAL(&registry_lock);
     if (phone_active && !phone_stop_pending && !phone_start_pending) {
         const std::uint32_t limit = (!phone_manual && phone_state == PhoneSync::ReadingTime)
             ? (kPhoneBootWaitMs + kPhoneBootReadGraceMs)
             : phone_window_ms;
-        if (now_ms - phone_started_ms >= limit) {
+        if (!phone_wait_vgate_drop && now_ms - phone_started_ms >= limit) {
             phone_stop_pending = true;
             phone_timeout_triggered = true;
-            enqueue = true;
+            enqueue_stop = true;
+        } else {
+            const bool vgate_due = phone_wait_vgate_drop &&
+                                   (now_ms - phone_wait_vgate_since_ms >= kPhoneVgateDropWaitMs);
+            const bool sec_due = phone_sec_fallback_armed &&
+                                 static_cast<std::int32_t>(now_ms - phone_sec_fallback_due_ms) >= 0;
+            const bool cts_due = phone_retry_due_ms != 0 &&
+                                 static_cast<std::int32_t>(now_ms - phone_retry_due_ms) >= 0;
+            if ((vgate_due || sec_due || cts_due) && !phone_retry_pending) {
+                phone_retry_pending = true;
+                enqueue_retry = true;
+            }
         }
     }
     portEXIT_CRITICAL(&registry_lock);
-    if (enqueue) {
+    if (enqueue_stop) {
         ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &phone_stop_event);
+    }
+    if (enqueue_retry) {
+        ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &phone_retry_event);
     }
 #else
     (void)now_ms;
@@ -2137,6 +2590,7 @@ static void on_reset(int reason)
     gatt_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 #if BRVD_PHONE_CTS_ENABLED
     phone_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+    reset_phone_gatt_state();
     phone_keep_window_on_drop = false;
     phone_timeout_triggered = false;
 #endif
@@ -2153,6 +2607,10 @@ static void on_reset(int reason)
     phone_start_pending = false;
     phone_stop_pending = false;
     phone_forget_pending = false;
+    phone_wait_vgate_drop = false;
+    phone_retry_pending = false;
+    phone_retry_due_ms = 0;
+    phone_sec_fallback_armed = false;
     if (phone_state == PhoneSync::WaitingBoot ||
         phone_state == PhoneSync::Pairing ||
         phone_state == PhoneSync::ReadingTime) {
@@ -2218,6 +2676,7 @@ static void initialize_ble()
     ble_npl_event_init(&phone_start_event, handle_phone_start, nullptr);
     ble_npl_event_init(&phone_stop_event, handle_phone_stop, nullptr);
     ble_npl_event_init(&phone_forget_event, handle_phone_forget, nullptr);
+    ble_npl_event_init(&phone_retry_event, handle_phone_retry, nullptr);
 
     ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
     ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT;
