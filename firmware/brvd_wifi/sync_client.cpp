@@ -44,6 +44,7 @@ portMUX_TYPE g_lock = portMUX_INITIALIZER_UNLOCKED;
 TaskHandle_t g_task = nullptr;
 
 Status g_status{};
+VehicleSnapshot g_vehicle{};
 bool g_wifi_connected = false;
 bool g_parked = true;
 bool g_usb_busy = false;
@@ -281,6 +282,11 @@ bool do_ingest_once() {
     const char* src = "wifi";
 
     auto build_payload = [&](const char* source_label) {
+        VehicleSnapshot vs{};
+        portENTER_CRITICAL(&g_lock);
+        vs = g_vehicle;
+        portEXIT_CRITICAL(&g_lock);
+
         std::string p = "{\"version\":";
         json_append_escaped(p, app ? app->version : "0.0.0");
         p += ",\"slot\":";
@@ -291,7 +297,31 @@ bool do_ingest_once() {
         p += tctx.json;
         p += "],\"health\":[";
         p += hctx.json;
-        p += "]}";
+        p += "]";
+        if (vs.valid_mask != 0) {
+            char vbuf[160]{};
+            std::size_t vo = 0;
+            bool first = true;
+            auto add_f = [&](std::uint8_t bit, const char* key, float val, int dec) {
+                if ((vs.valid_mask & bit) == 0 || vo >= sizeof(vbuf) - 16) return;
+                vo += static_cast<std::size_t>(std::snprintf(
+                    vbuf + vo, sizeof(vbuf) - vo, "%s\"%s\":%.*f", first ? "" : ",", key, dec, static_cast<double>(val)));
+                first = false;
+            };
+            add_f(1u << 0, "coolant_c", vs.coolant_c, 0);
+            add_f(1u << 1, "voltage_v", vs.voltage_v, 1);
+            add_f(1u << 2, "load_pct", vs.load_pct, 0);
+            add_f(1u << 3, "iat_c", vs.iat_c, 0);
+            add_f(1u << 4, "map_kpa", vs.map_kpa, 0);
+            add_f(1u << 5, "baro_kpa", vs.baro_kpa, 0);
+            add_f(1u << 6, "throttle_pct", vs.throttle_pct, 0);
+            if (!first) {
+                p += ",\"vehicle\":{";
+                p += vbuf;
+                p += "}";
+            }
+        }
+        p += "}";
         return p;
     };
 
@@ -623,6 +653,12 @@ void notify_data_ready() {
 void trigger_ota() {
     portENTER_CRITICAL(&g_lock);
     g_req_ota = true;
+    portEXIT_CRITICAL(&g_lock);
+}
+
+void set_vehicle_snapshot(const VehicleSnapshot& snapshot) {
+    portENTER_CRITICAL(&g_lock);
+    g_vehicle = snapshot;
     portEXIT_CRITICAL(&g_lock);
 }
 

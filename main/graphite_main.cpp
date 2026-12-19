@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <cinttypes>
+#include <cmath>
 #include <cstring>
 #include <new>
 #include "esp_app_desc.h"
@@ -92,6 +93,7 @@ struct Firmware {
     std::size_t last_h1_len{};
     bool has_last_h1{};
     std::uint32_t last_h1_saved_trip_id{};
+    brvd::sync::VehicleSnapshot last_vehicle{};
     bool phone_sync_was_active{};
 };
 
@@ -429,10 +431,30 @@ bool save_health_snapshot(Firmware& state, std::uint32_t now, const char* reason
     return ok;
 }
 
+void cache_vehicle_snapshot(Firmware& state, const brvd::Snapshot& s) {
+    if (!state.live_mode || !state.poller.ecu_online()) return;
+    auto& v = state.last_vehicle;
+    auto put = [&](std::uint8_t bit, float& dst, const brvd::Signal& sig) {
+        if (sig.validity == brvd::Validity::Valid && std::isfinite(sig.value)) {
+            dst = static_cast<float>(sig.value);
+            v.valid_mask |= bit;
+        }
+    };
+    put(1u << 0, v.coolant_c, s.signals[static_cast<std::size_t>(brvd::SignalId::Coolant)]);
+    put(1u << 1, v.voltage_v, s.signals[static_cast<std::size_t>(brvd::SignalId::ModuleVoltage)]);
+    put(1u << 2, v.load_pct, s.channels[static_cast<std::size_t>(brvd::Ch::EngineLoad)]);
+    put(1u << 3, v.iat_c, s.channels[static_cast<std::size_t>(brvd::Ch::Iat1)]);
+    put(1u << 4, v.map_kpa, s.channels[static_cast<std::size_t>(brvd::Ch::Map)]);
+    put(1u << 5, v.baro_kpa, s.channels[static_cast<std::size_t>(brvd::Ch::Baro)]);
+    put(1u << 6, v.throttle_pct, s.signals[static_cast<std::size_t>(brvd::SignalId::Throttle)]);
+    if (v.valid_mask != 0) brvd::sync::set_vehicle_snapshot(v);
+}
+
 void update_live_view(Firmware& state, std::uint32_t now, bool log_now) {
     const auto snapshot = state.poller.snapshot();
     render_snapshot(state, snapshot, false);
     cache_health_snapshot(state, now);
+    cache_vehicle_snapshot(state, snapshot);
     if (log_now || now - state.last_live_log >= 1000) {
         state.last_live_log = now;
         const auto& m = state.model;

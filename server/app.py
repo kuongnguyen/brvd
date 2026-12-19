@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
@@ -15,6 +16,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import config
+from .cost_helpers import (
+    build_toll_template_csv,
+    build_toll_template_xlsx,
+    make_toll_dedup_key,
+    parse_toll_file,
+    validate_attachment,
+)
 from .db import Database, utc_now_iso
 from .health_advisor import evaluate_health
 from .parsers import (
@@ -119,6 +127,7 @@ class IngestBody(BaseModel):
     speed_kmh: Optional[float] = None
     trips: list[str] = Field(default_factory=list)
     health: list[str] = Field(default_factory=list)
+    vehicle: Optional[dict[str, Any]] = None
 
 
 class OtaStatusBody(BaseModel):
@@ -135,13 +144,26 @@ class TripPatchBody(BaseModel):
 
 class FillupBody(BaseModel):
     date: str
-    odo_km: float
-    distance_km: float = Field(gt=0)
-    actual_l: float = Field(gt=0)
-    maf_l: float = Field(gt=0)
+    odo_km: float = Field(default=0, ge=0)
+    distance_km: float = Field(default=0, ge=0)
+    amount_vnd: Optional[float] = Field(default=None, gt=0)
+    actual_l: Optional[float] = Field(default=None, gt=0)
+    maf_l: float = Field(default=0, ge=0)
     price_vnd: int = Field(gt=0)
     note: str = ""
     apply_factor: bool = True
+
+
+class TollImportRow(BaseModel):
+    date: str
+    date_display: str = ""
+    title: str
+    amount_vnd: int = Field(gt=0)
+    note: str = ""
+
+
+class TollImportBody(BaseModel):
+    rows: list[TollImportRow] = Field(default_factory=list)
 
 
 class SettingsPatchBody(BaseModel):
@@ -195,6 +217,15 @@ def device_ingest(body: IngestBody, request: Request) -> dict[str, Any]:
         db.set_setting("last_device_slot", body.slot.strip()[:16])
     db.set_setting("last_device_ip", client_ip[:45])
     db.set_setting("last_sync_source", body.source.strip()[:24] or "wifi")
+    if isinstance(body.vehicle, dict):
+        allowed_keys = ("coolant_c", "voltage_v", "load_pct", "iat_c", "map_kpa", "baro_kpa", "throttle_pct")
+        cleaned: dict[str, Any] = {"updated_at": now}
+        for k in allowed_keys:
+            v = body.vehicle.get(k)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                cleaned[k] = round(float(v), 2)
+        if len(cleaned) > 1:
+            db.set_setting("last_vehicle_snapshot", json.dumps(cleaned))
 
     settings = db.get_settings()
     manifest = _ota_manifest_payload(body.version.strip())
@@ -320,6 +351,15 @@ def get_dashboard() -> dict[str, Any]:
     health_rows = db.list_health(50)
     latest_health = health_rows[0] if health_rows else None
     masked_token = DEVICE_TOKEN[:8] + "••••••••••••••••" + DEVICE_TOKEN[-4:] if len(DEVICE_TOKEN) > 12 else "••••"
+    vehicle_raw = settings.get("last_vehicle_snapshot", "")
+    vehicle_snapshot: Optional[dict[str, Any]] = None
+    if vehicle_raw:
+        try:
+            parsed_v = json.loads(vehicle_raw)
+            if isinstance(parsed_v, dict):
+                vehicle_snapshot = parsed_v
+        except Exception:
+            vehicle_snapshot = None
     return {
         "settings": {
             "base_odo_km": float(settings.get("base_odo_km") or 0),
@@ -335,11 +375,13 @@ def get_dashboard() -> dict[str, Any]:
             "masked_token": masked_token,
             "port": config.PORT,
         },
+        "vehicle": vehicle_snapshot,
         "counts": db.counts(),
         "db_size_bytes": db.db_size_bytes(),
         "last_synced_trip_id": db.max_trip_id(),
         "trips": trips,
         "fillups": db.list_fillups(100),
+        "expenses": db.list_expenses(limit=200),
         "health_verdict": evaluate_health(latest_health),
         "health_history": health_rows[:12],
         "logs": db.list_raw_logs(50),
@@ -362,12 +404,234 @@ def patch_trip(trip_id: int, body: TripPatchBody) -> dict[str, Any]:
 
 @app.post("/api/fuel/fillups", dependencies=[Depends(require_admin)])
 def post_fillup(body: FillupBody) -> dict[str, Any]:
-    fid = db.add_fillup(body.date, body.odo_km, body.distance_km, body.actual_l, body.maf_l, body.price_vnd, body.note)
-    new_k = round(body.actual_l / body.maf_l, 4)
-    if body.apply_factor:
-        db.set_setting("fuel_factor_k", str(new_k))
-        db.set_setting("fuel_price_vnd", str(body.price_vnd))
-    return {"ok": True, "id": fid, "fuel_factor_k": new_k}
+    if body.amount_vnd is not None and body.amount_vnd > 0:
+        actual_l = round(body.amount_vnd / body.price_vnd, 3)
+    elif body.actual_l is not None and body.actual_l > 0:
+        actual_l = round(body.actual_l, 3)
+    else:
+        raise HTTPException(status_code=400, detail="Vui lòng nhập Số tiền đổ hoặc Số lít thực đổ.")
+    fid = db.add_fillup(body.date, body.odo_km, body.distance_km, actual_l, body.maf_l, body.price_vnd, body.note)
+    # Persist latest unit price for future Quick Add suggestions; only update factor k when maf_l > 0.
+    db.set_setting("fuel_price_vnd", str(body.price_vnd))
+    if body.maf_l > 0:
+        new_k = round(actual_l / body.maf_l, 4)
+        if body.apply_factor:
+            db.set_setting("fuel_factor_k", str(new_k))
+    else:
+        new_k = float(db.get_settings().get("fuel_factor_k") or 1.0)
+    return {"ok": True, "id": fid, "actual_l": actual_l, "fuel_factor_k": new_k, "price_vnd": body.price_vnd}
+
+
+@app.delete("/api/fuel/fillups/{fillup_id}", dependencies=[Depends(require_admin)])
+def remove_fillup(fillup_id: int) -> dict[str, Any]:
+    if not db.delete_fillup(fillup_id):
+        raise HTTPException(status_code=404, detail="Không tìm thấy hóa đơn đổ xăng.")
+    return {"ok": True}
+
+
+_VALID_EXPENSE_CATS = ("toll", "maintenance", "replacement", "inspection", "insurance")
+MAX_ATTACHMENTS_PER_EXPENSE = 5
+
+
+async def _store_attachment(file: UploadFile) -> tuple[str, str, str, int]:
+    raw = await file.read(config.MAX_ATTACHMENT_BYTES + 1)
+    safe_name, canon_ext, mime = validate_attachment(file.filename or "file", raw)
+    stored_name = f"{uuid.uuid4().hex}{canon_ext}"
+    target = _safe_child(config.ATTACHMENTS_DIR, stored_name)
+    target.write_bytes(raw)
+    return safe_name, stored_name, mime, len(raw)
+
+
+def _file_response_inline(stored_path: str, display_name: str, mime: str) -> FileResponse:
+    target = _safe_child(config.ATTACHMENTS_DIR, stored_path)
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="File đính kèm không còn trên ổ đĩa.")
+    return FileResponse(
+        str(target),
+        media_type=mime or "application/octet-stream",
+        headers={
+            "Content-Disposition": f'inline; filename="{display_name or target.name}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, max-age=3600",
+        },
+    )
+
+
+@app.post("/api/expenses", dependencies=[Depends(require_admin)])
+async def post_expense(
+    category: str = Form(...),
+    date: str = Form(...),
+    title: str = Form(...),
+    amount_vnd: int = Form(...),
+    odo_km: str = Form(default=""),
+    next_due_date: str = Form(default=""),
+    note: str = Form(default=""),
+    files: list[UploadFile] = File(default=[]),
+) -> dict[str, Any]:
+    cat = category.strip()
+    if cat not in _VALID_EXPENSE_CATS:
+        raise HTTPException(status_code=400, detail="Nhóm chi phí không hợp lệ.")
+    if not title.strip():
+        raise HTTPException(status_code=400, detail="Vui lòng nhập nội dung chi phí.")
+    if amount_vnd <= 0:
+        raise HTTPException(status_code=400, detail="Số tiền phải lớn hơn 0.")
+    odo_val: Optional[float] = None
+    if odo_km.strip():
+        try:
+            odo_val = float(odo_km.strip())
+        except ValueError:
+            raise HTTPException(status_code=400, detail="ODO không hợp lệ.")
+
+    non_empty = [f for f in files if f is not None and (f.filename or "").strip()]
+    if len(non_empty) > MAX_ATTACHMENTS_PER_EXPENSE:
+        raise HTTPException(status_code=400, detail=f"Tối đa {MAX_ATTACHMENTS_PER_EXPENSE} file cho mỗi mục chi phí.")
+
+    # Validate & store all files before inserting expense; clean up if any later file fails.
+    stored: list[tuple[str, str, str, int]] = []
+    try:
+        for uf in non_empty:
+            stored.append(await _store_attachment(uf))
+    except ValueError as exc:
+        for _, sp, _, _ in stored:
+            t = _safe_child(config.ATTACHMENTS_DIR, sp)
+            if t.exists():
+                t.unlink()
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    eid = db.add_expense(cat, date, title, amount_vnd, odo_val, next_due_date, note)
+    for name, sp, mime, size in stored:
+        db.add_expense_attachment(eid, name, sp, mime, size)
+    return {"ok": True, "id": eid, "attachment_count": len(stored)}
+
+
+@app.post("/api/expenses/{expense_id}/attachments", dependencies=[Depends(require_admin)])
+async def upload_expense_attachments(expense_id: int, files: list[UploadFile] = File(...)) -> dict[str, Any]:
+    if not db.get_expense(expense_id):
+        raise HTTPException(status_code=404, detail="Không tìm thấy khoản chi.")
+    non_empty = [f for f in files if f is not None and (f.filename or "").strip()]
+    if not non_empty:
+        raise HTTPException(status_code=400, detail="Chưa chọn file nào.")
+    existing = db.count_expense_attachments(expense_id)
+    if existing + len(non_empty) > MAX_ATTACHMENTS_PER_EXPENSE:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Mỗi mục chỉ cho phép tối đa {MAX_ATTACHMENTS_PER_EXPENSE} file (đang có {existing}, còn thêm được {max(0, MAX_ATTACHMENTS_PER_EXPENSE - existing)}).",
+        )
+    stored: list[tuple[str, str, str, int]] = []
+    try:
+        for uf in non_empty:
+            stored.append(await _store_attachment(uf))
+    except ValueError as exc:
+        for _, sp, _, _ in stored:
+            t = _safe_child(config.ATTACHMENTS_DIR, sp)
+            if t.exists():
+                t.unlink()
+        raise HTTPException(status_code=400, detail=str(exc))
+    for name, sp, mime, size in stored:
+        db.add_expense_attachment(expense_id, name, sp, mime, size)
+    return {"ok": True, "added": len(stored), "total": existing + len(stored)}
+
+
+@app.get("/api/attachments/{att_id}", dependencies=[Depends(require_admin)])
+def view_attachment(att_id: int) -> FileResponse:
+    rec = db.get_attachment(att_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Không tìm thấy file đính kèm.")
+    return _file_response_inline(rec["stored_path"], rec["filename"], rec["mime"])
+
+
+@app.delete("/api/attachments/{att_id}", dependencies=[Depends(require_admin)])
+def remove_attachment(att_id: int) -> dict[str, Any]:
+    deleted, sp = db.delete_attachment(att_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Không tìm thấy file đính kèm.")
+    if sp:
+        t = _safe_child(config.ATTACHMENTS_DIR, sp)
+        if t.exists():
+            t.unlink()
+    return {"ok": True}
+
+
+@app.get("/api/expenses/{expense_id}/attachment", dependencies=[Depends(require_admin)])
+def view_expense_attachment_legacy(expense_id: int) -> FileResponse:
+    atts = db.list_expense_attachments(expense_id)
+    if atts:
+        full = db.get_attachment(atts[0]["id"])
+        if full:
+            return _file_response_inline(full["stored_path"], full["filename"], full["mime"])
+    rec = db.get_expense(expense_id)
+    if not rec or not rec.get("attachment_path"):
+        raise HTTPException(status_code=404, detail="Khoản chi này chưa có file đính kèm.")
+    return _file_response_inline(rec["attachment_path"], rec.get("attachment_name", ""), rec.get("attachment_mime", ""))
+
+
+@app.delete("/api/expenses/{expense_id}", dependencies=[Depends(require_admin)])
+def remove_expense(expense_id: int) -> dict[str, Any]:
+    deleted, att_paths = db.delete_expense(expense_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Không tìm thấy khoản chi.")
+    for sp in att_paths:
+        target = _safe_child(config.ATTACHMENTS_DIR, sp)
+        if target.exists():
+            target.unlink()
+    return {"ok": True}
+
+
+@app.get("/api/expenses/toll/template", dependencies=[Depends(require_admin)])
+def download_toll_template(fmt: str = "csv") -> Response:
+    fmt_l = fmt.strip().lower()
+    if fmt_l == "xlsx":
+        try:
+            content = build_toll_template_xlsx()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return Response(
+            content=content,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": 'attachment; filename="brvd_phi_duong_bo_mau.xlsx"'},
+        )
+    content = build_toll_template_csv()
+    return Response(
+        content=content,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="brvd_phi_duong_bo_mau.csv"'},
+    )
+
+
+@app.post("/api/expenses/toll/preview", dependencies=[Depends(require_admin)])
+async def preview_toll_import(file: UploadFile = File(...)) -> dict[str, Any]:
+    raw = await file.read(config.MAX_ATTACHMENT_BYTES + 1)
+    if len(raw) > config.MAX_ATTACHMENT_BYTES:
+        raise HTTPException(status_code=413, detail="File quá lớn (tối đa 10 MB).")
+    try:
+        rows = parse_toll_file(file.filename or "", raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    seen_batch: set[str] = set()
+    new_count = dup_count = err_count = 0
+    for r in rows:
+        if r["status"] == "error":
+            err_count += 1
+        elif r["dedup_key"] in seen_batch or db.expense_dedup_exists(r["dedup_key"]):
+            r["status"] = "duplicate"
+            dup_count += 1
+        else:
+            seen_batch.add(r["dedup_key"])
+            new_count += 1
+    return {"ok": True, "rows": rows, "new_count": new_count, "duplicate_count": dup_count, "error_count": err_count}
+
+
+@app.post("/api/expenses/toll/import", dependencies=[Depends(require_admin)])
+def commit_toll_import(body: TollImportBody) -> dict[str, Any]:
+    inserted = skipped = 0
+    for r in body.rows[:500]:
+        dk = make_toll_dedup_key(r.date_display or r.date, r.title, r.amount_vnd)
+        if db.expense_dedup_exists(dk):
+            skipped += 1
+            continue
+        db.add_expense("toll", r.date, r.title, r.amount_vnd, None, "", r.note, dedup_key=dk)
+        inserted += 1
+    return {"ok": True, "inserted": inserted, "skipped": skipped}
 
 
 @app.patch("/api/settings", dependencies=[Depends(require_admin)])

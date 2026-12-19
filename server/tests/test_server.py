@@ -6,6 +6,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from server.cost_helpers import (
+    MAX_ATTACHMENT_BYTES,
+    build_toll_template_csv,
+    parse_toll_file,
+    validate_attachment,
+)
 from server.db import Database
 from server.health_advisor import evaluate_health
 from server.parsers import (
@@ -121,6 +127,113 @@ class TestDatabaseAndAdvisor(unittest.TestCase):
             self.assertIsNone(db.get_pending_ota())
             self.assertIsNone(db.delete_ota_release("0.2.1"))  # cannot delete running
             self.assertEqual(db.delete_ota_release("0.2.0"), "brvd-0.2.0.bin")
+
+    def test_cost_management_expenses(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Database(Path(tmp) / "brvd.db")
+            eid = db.add_expense("inspection", "2026-12-19", "Đăng kiểm + Phí ĐB 12 tháng", 1900000, 24650, "2027-12-19", "Trung tâm ĐK")
+            db.add_expense("toll", "2026-12-18", "Nạp ETC VETC", 500000)
+            all_rows = db.list_expenses()
+            self.assertEqual(len(all_rows), 2)
+            insp = db.list_expenses(category="inspection")
+            self.assertEqual(len(insp), 1)
+            self.assertEqual(insp[0]["next_due_date"], "2027-12-19")
+            deleted, atts = db.delete_expense(eid)
+            self.assertTrue(deleted)
+            self.assertEqual(atts, [])
+            self.assertEqual(len(db.list_expenses()), 1)
+
+    def test_attachments_and_toll_import(self) -> None:
+        name, ext, mime = validate_attachment("hoa_don.pdf", b"%PDF-1.7 test")
+        self.assertEqual((ext, mime), (".pdf", "application/pdf"))
+        self.assertTrue(name.endswith(".pdf"))
+
+        _, ext_jpg, mime_jpg = validate_attachment("photo.jpeg", b"\xff\xd8\xff\xe0abc")
+        self.assertEqual((ext_jpg, mime_jpg), (".jpg", "image/jpeg"))
+
+        _, ext_png, mime_png = validate_attachment("shot.png", b"\x89PNG\r\n\x1a\nabc")
+        self.assertEqual((ext_png, mime_png), (".png", "image/png"))
+
+        with self.assertRaises(ValueError):
+            validate_attachment("fake.pdf", b"not a pdf")
+        with self.assertRaises(ValueError):
+            validate_attachment("script.exe", b"MZ123")
+        with self.assertRaises(ValueError):
+            validate_attachment("huge.pdf", b"%PDF-" + b"0" * MAX_ATTACHMENT_BYTES)
+
+        tpl = build_toll_template_csv()
+        rows = parse_toll_file("mau.csv", tpl)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["amount_vnd"], 35000)
+        self.assertEqual(rows[0]["date"], "2026-12-19")
+        self.assertEqual(rows[0]["status"], "new")
+
+        # Semicolon-delimited Vietnamese CSV with dotted VND amount
+        vn_csv = "Ngày giờ;Trạm thu phí;Số tiền;Ghi chú\n19/12/2026 09:30;Cao toc HN-HP;105.000;VETC\n".encode("utf-8")
+        vn_rows = parse_toll_file("vetc.csv", vn_csv)
+        self.assertEqual(len(vn_rows), 1)
+        self.assertEqual(vn_rows[0]["date"], "2026-12-19")
+        self.assertEqual(vn_rows[0]["amount_vnd"], 105000)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Database(Path(tmp) / "brvd.db")
+            eid = db.add_expense(
+                "insurance", "2026-12-19", "BH than vo", 8500000, 24650, "2027-12-19",
+                attachment_name="bh.pdf", attachment_path="abc.pdf", attachment_mime="application/pdf", attachment_size=1234,
+                dedup_key=vn_rows[0]["dedup_key"],
+            )
+            self.assertTrue(db.expense_dedup_exists(vn_rows[0]["dedup_key"]))
+            deleted, atts = db.delete_expense(eid)
+            self.assertTrue(deleted)
+            self.assertEqual(atts, ["abc.pdf"])
+
+    def test_multi_attachments_and_legacy_migration(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "brvd.db"
+            db = Database(db_path)
+            eid = db.add_expense(
+                "maintenance", "2026-12-19", "Bảo dưỡng 25,000 km", 2400000, 25000, "",
+                "Gara Honda",
+                attachment_name="legacy_inv.pdf", attachment_path="legacy_1.pdf",
+                attachment_mime="application/pdf", attachment_size=500,
+            )
+            # Re-open triggers idempotent migration from legacy columns into expense_attachments
+            db2 = Database(db_path)
+            self.assertEqual(db2.count_expense_attachments(eid), 1)
+            # Re-opening again must not duplicate migrated row
+            db3 = Database(db_path)
+            self.assertEqual(db3.count_expense_attachments(eid), 1)
+
+            ids = []
+            for i in range(2, 6):
+                ids.append(db3.add_expense_attachment(eid, f"doc_{i}.png", f"stored_{i}.png", "image/png", 100 * i))
+            self.assertEqual(db3.count_expense_attachments(eid), 5)
+
+            rows = db3.list_expenses(category="maintenance")
+            self.assertEqual(len(rows[0]["attachments"]), 5)
+            self.assertEqual(rows[0]["attachments"][0]["filename"], "legacy_inv.pdf")
+
+            ok, sp = db3.delete_attachment(ids[0])
+            self.assertTrue(ok)
+            self.assertEqual(sp, "stored_2.png")
+            self.assertEqual(db3.count_expense_attachments(eid), 4)
+
+            deleted, all_paths = db3.delete_expense(eid)
+            self.assertTrue(deleted)
+            self.assertEqual(set(all_paths), {"legacy_1.pdf", "stored_3.png", "stored_4.png", "stored_5.png"})
+            self.assertEqual(db3.count_expense_attachments(eid), 0)
+
+    def test_quick_add_fillup_zero_optional_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Database(Path(tmp) / "brvd.db")
+            fid = db.add_fillup("2026-12-19", 0, 0, round(700000 / 21500, 3), 0, 21500, "Petrolimex")
+            self.assertGreater(fid, 0)
+            rows = db.list_fillups()
+            self.assertEqual(rows[0]["price_vnd"], 21500)
+            self.assertEqual(rows[0]["odo_km"], 0)
+            self.assertEqual(rows[0]["distance_km"], 0)
+            self.assertEqual(rows[0]["maf_l"], 0)
+            self.assertEqual(rows[0]["note"], "Petrolimex")
 
 
 if __name__ == "__main__":

@@ -6,9 +6,16 @@
 
   let data = null;
   let activeFilter = 'all';
+  let activeCostTab = 'all';
+  let costFilter = { range: 'all', from: '', to: '', q: '' };
+  let tollPreviewRows = [];
   let selectedTripId = null;
+  let activeAttExpenseId = null;
   let tokenRevealed = false;
   let currentLogText = '';
+  const MAX_ATT_FILES = 5;
+  const MAX_ATT_BYTES = 10 * 1024 * 1024;
+  const DUE_WARN_DAYS = 30;
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmt = (n, d = 0) => Number(n).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -63,37 +70,51 @@
   $$('[data-theme-opt]').forEach((b) => b.addEventListener('click', () => setTheme(b.dataset.themeOpt)));
   setTheme(localStorage.getItem('brvd_theme') || 'dark');
 
-  // ---- Accessible Tabs ----
-  const tabs = $$('[role="tab"]');
+  // ---- Unified Navigation (Desktop Sidebar + Mobile Pill Bar) ----
+  const pageMeta = {
+    overview: { title: 'Tổng quan', sub: 'Hồ sơ xe Honda BR-V, chỉ số sức khỏe & hiệu suất vận hành', icon: '<path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>' },
+    journeys: { title: 'Nhật ký hành trình', sub: 'Chuyến đi J1 đồng bộ từ /logs/journeys.csv', icon: '<circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/>' },
+    fuel: { title: 'Cost Management', sub: 'Quản lý chi phí: nhiên liệu, phí ĐB, bảo dưỡng, thay thế & đăng kiểm', icon: '<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M6 12h.01M18 12h.01"/>' },
+    health: { title: 'Sức khỏe xe', sub: 'Chẩn đoán H1 & trạng thái Readiness đăng kiểm', icon: '<path d="M3 12h4l2-6 4 12 2-6h6"/>' },
+    sync: { title: 'Đồng bộ & Hộp đen', sub: 'Kết nối mayhome:2205 / brvd.cuong.win & log kỹ thuật', icon: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/>' },
+    ota: { title: 'Firmware OTA', sub: 'Cập nhật không dây Dual-Bank 16 MB (ota_0 ↔ ota_1)', icon: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>' }
+  };
+
   const panels = $$('[role="tabpanel"]');
-  function activateTab(tab, focus = false) {
+  function selectPanel(key, focusDesktop = false) {
     withTransition(() => {
-      tabs.forEach((t) => {
-        const on = t === tab;
-        t.setAttribute('aria-selected', String(on));
-        t.setAttribute('tabindex', on ? '0' : '-1');
-        const p = document.getElementById(t.getAttribute('aria-controls'));
-        if (p) { if (on) p.removeAttribute('hidden'); else p.setAttribute('hidden', 'until-found'); }
+      $$('[data-panel]').forEach((b) => {
+        const on = b.dataset.panel === key;
+        b.setAttribute('aria-selected', String(on));
+        b.setAttribute('tabindex', on ? '0' : '-1');
+        if (on && focusDesktop && b.closest('#desktop-tablist')) b.focus();
       });
-      tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      if (focus) tab.focus();
+      panels.forEach((p) => {
+        if (p.id === `panel-${key}`) p.removeAttribute('hidden');
+        else p.setAttribute('hidden', 'until-found');
+      });
+      const m = pageMeta[key];
+      if (m) {
+        $('#page-hdr-title').textContent = m.title;
+        $('#page-hdr-sub').textContent = m.sub;
+        $('#page-hdr-icon').innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">${m.icon}</svg>`;
+      }
     });
   }
-  tabs.forEach((tab, i) => {
-    tab.addEventListener('click', () => activateTab(tab));
-    tab.addEventListener('keydown', (e) => {
+  $$('[data-panel]').forEach((b) => b.addEventListener('click', () => selectPanel(b.dataset.panel)));
+
+  const dTabs = $$('#desktop-tablist [role="tab"]');
+  dTabs.forEach((t, idx) => {
+    t.addEventListener('keydown', (e) => {
       let n = null;
-      if (e.key === 'ArrowRight') n = (i + 1) % tabs.length;
-      else if (e.key === 'ArrowLeft') n = (i - 1 + tabs.length) % tabs.length;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowRight') n = (idx + 1) % dTabs.length;
+      else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') n = (idx - 1 + dTabs.length) % dTabs.length;
       else if (e.key === 'Home') n = 0;
-      else if (e.key === 'End') n = tabs.length - 1;
-      if (n !== null) { e.preventDefault(); activateTab(tabs[n], true); }
+      else if (e.key === 'End') n = dTabs.length - 1;
+      if (n !== null) { e.preventDefault(); selectPanel(dTabs[n].dataset.panel, true); }
     });
   });
-  panels.forEach((p) => p.addEventListener('beforematch', () => {
-    const t = document.querySelector(`[aria-controls="${p.id}"]`);
-    if (t) activateTab(t);
-  }));
+  panels.forEach((p) => p.addEventListener('beforematch', () => selectPanel(p.id.replace('panel-', ''))));
 
   // ---- Dialogs + fallback ----
   $$('dialog.gfx-dialog').forEach((dlg) => {
@@ -126,16 +147,68 @@
     return { km, hasFuel, fuelL, l100, idleS, idlePct, avgKmh, vmaxKmh, cost, type, eco };
   }
 
-  // ---- Render Functions ----
+  // ---- Render My Vehicle 8-Item Grid (matches ui/graphite/model.cpp kVehicleRowNames) ----
+  function renderVehicle(totalOdo, hasOdo) {
+    const v = data.vehicle || {};
+    const hv = data.health_verdict;
+    const milPill = $('#veh-mil-pill');
+    milPill.textContent = hv.has_data ? `MIL ${hv.mil}${hv.dtc_codes.length ? ' · ' + hv.dtc_codes.length + ' DTC' : ' · 0 DTC'}` : 'MIL --';
+    milPill.className = `gfx-pill ${hv.tone === 'danger' ? 'gfx-pill-danger' : hv.tone === 'warn' ? 'gfx-pill-warn' : hv.tone === 'accent' ? 'gfx-pill-accent' : ''}`;
+    $('#veh-time-pill').textContent = v.updated_at ? fmtLocalTime(v.updated_at) : (data.settings.last_device_sync_at ? fmtLocalTime(data.settings.last_device_sync_at) : '--');
+
+    const num = (x, d = 0) => (typeof x === 'number' && Number.isFinite(x)) ? fmt(x, d) : '--';
+    const specs = [
+      { name: 'Odometer (BRVD)', val: hasOdo ? fmt(totalOdo) : '--', unit: 'km', tag: hasOdo ? 'VIRTUAL' : '', accent: true, icon: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>' },
+      { name: 'Coolant', val: num(v.coolant_c, 0), unit: '°C', tag: '', icon: '<path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/>' },
+      { name: 'ECU Voltage', val: num(v.voltage_v, 1), unit: 'V', tag: '', accent: true, icon: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>' },
+      { name: 'Engine Load', val: num(v.load_pct, 0), unit: '%', tag: '', icon: '<path d="M12 20V10M18 20V4M6 20v-4"/>' },
+      { name: 'Intake Air', val: num(v.iat_c, 0), unit: '°C', tag: '', icon: '<path d="M9.59 4.59A2 2 0 1 1 11 8H2m10.59 11.41A2 2 0 1 0 14 16H2"/>' },
+      { name: 'Intake Pressure', val: num(v.map_kpa, 0), unit: 'kPa', tag: '', icon: '<circle cx="12" cy="12" r="9"/><path d="m12 12 3-3"/>' },
+      { name: 'Barometric', val: num(v.baro_kpa, 0), unit: 'kPa', tag: '', icon: '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>' },
+      { name: 'Throttle', val: num(v.throttle_pct, 0), unit: '%', tag: '', icon: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>' }
+    ];
+
+    $('#vehicle-spec-grid').innerHTML = specs.map((sp) => `
+      <div class="spec-tile">
+        <span class="spec-name">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="color:var(--gfx-accent);flex-shrink:0;">${sp.icon}</svg>
+          <span>${sp.name}</span>
+        </span>
+        <div class="spec-val-row">
+          <span class="spec-val" style="color:${sp.accent && sp.val !== '--' ? 'var(--gfx-accent)' : 'var(--gfx-text)'};">${sp.val} <span class="gfx-unit">${sp.unit}</span></span>
+          <span class="text-xs font-mono gfx-muted">${sp.tag}</span>
+        </div>
+      </div>`).join('');
+  }
+
+  // ---- Render Overview & Sidebar Badges ----
   function renderOverview() {
     const s = data.settings;
     const hv = data.health_verdict;
     const trips = data.trips;
 
-    $('#hdr-sync-text').textContent = s.last_device_sync_at ? `Sync: ${fmtLocalTime(s.last_device_sync_at)}` : 'Chưa đồng bộ';
-    $('#hdr-fw-pill').textContent = s.last_device_version ? `${s.last_device_version}${s.last_device_slot ? ' · ' + s.last_device_slot : ''}` : 'FW --';
+    const syncText = s.last_device_sync_at ? fmtLocalTime(s.last_device_sync_at) : '--';
+    const fwText = s.last_device_version ? `${s.last_device_version}${s.last_device_slot ? ' · ' + s.last_device_slot : ''}` : 'FW --';
 
-    // Dial
+    $('#hdr-sync-text').textContent = s.last_device_sync_at ? `Sync: ${syncText}` : 'Chưa đồng bộ';
+    $('#hdr-fw-pill').textContent = fwText;
+    $('#sb-fw-pill').textContent = fwText;
+    $('#sb-sync-time').textContent = syncText;
+
+    // Sidebar dynamic badges
+    $('#nav-badge-trips').textContent = String(trips.length);
+    const totalCostItems = (data.fillups || []).length + (data.expenses || []).length;
+    $('#nav-badge-k').textContent = totalCostItems > 0 ? `${totalCostItems} mục` : `k=${s.fuel_factor_k.toFixed(1)}`;
+    const hb = $('#nav-badge-health');
+    hb.textContent = hv.has_data && hv.score !== null ? String(hv.score) : '--';
+    hb.className = `nav-badge ${hv.tone === 'danger' ? 'nav-badge-warn' : hv.tone === 'accent' ? 'nav-badge-accent' : ''}`;
+    $('#nav-badge-sync').textContent = (s.last_sync_source || '').toLowerCase() === 'tunnel' ? 'WAN' : (s.last_device_sync_at ? 'LAN' : '--');
+    const pendingOta = data.ota_releases.find((r) => r.status === 'pending');
+    const fb = $('#nav-badge-fw');
+    fb.textContent = pendingOta ? `OTA` : (s.last_device_version || '--');
+    fb.className = `nav-badge ${pendingOta ? 'nav-badge-warn' : ''}`;
+
+    // Health Dial
     const arcLen = 376.99;
     const score = hv.has_data && hv.score !== null ? hv.score : null;
     $('#overview-dial-arc').setAttribute('stroke-dashoffset', score !== null ? (arcLen * (1 - score / 100)).toFixed(2) : String(arcLen));
@@ -159,8 +232,11 @@
       return a;
     }, { km: 0, eng: 0, idle: 0, fuel: 0, cost: 0, fuelKm: 0 });
 
+    const hasOdo = trips.length > 0 || s.base_odo_km > 0;
     const totalOdo = Math.round((s.base_odo_km || 0) + tot.km);
-    $('#ov-odo').textContent = trips.length || s.base_odo_km > 0 ? fmt(totalOdo) : '--';
+    renderVehicle(totalOdo, hasOdo);
+
+    $('#ov-odo').textContent = hasOdo ? fmt(totalOdo) : '--';
     $('#ov-base-odo').textContent = `${fmt(s.base_odo_km || 0)} km`;
     $('#ov-brvd-km').textContent = `+${fmt(tot.km, 1)} km`;
     $('#input-base-odo').value = String(Math.round(s.base_odo_km || 0));
@@ -194,12 +270,12 @@
       return `<div class="stack-sm"><div class="flex-between text-xs"><strong>${esc(m.name)}</strong><strong class="gfx-num" style="color:${c};">Còn ${fmt(rem)} km</strong></div><div class="gfx-track"><div class="gfx-track-fill" style="width:${pct}%;background:${c};"></div></div></div>`;
     }).join('') : '<p class="text-xs gfx-muted">Nhập ODO gốc để kích hoạt nhắc bảo dưỡng tự động.</p>';
 
+    // Registration & Insurance expiry cards + near-due warning banner
+    renderOverviewDocs();
+
     // Chart
     const recent = trips.slice(0, 10).reverse();
-    if (!recent.length) {
-      $('#ov-chart').innerHTML = '<p class="text-xs gfx-muted">Chưa có chuyến đi nào được đồng bộ từ BRVD.</p>';
-      return;
-    }
+    if (!recent.length) { $('#ov-chart').innerHTML = '<p class="text-xs gfx-muted">Chưa có chuyến đi nào được đồng bộ từ BRVD.</p>'; return; }
     const maxKm = Math.max(...recent.map((t) => t.distance_m / 1000), 10);
     const w = 620, h = 210, padL = 42, padT = 26, padB = 34, ch = h - padT - padB;
     const slot = (w - padL - 12) / recent.length;
@@ -210,13 +286,13 @@
       const x = padL + i * slot + (slot - bw) / 2;
       const y = padT + ch - bh;
       const fill = m.l100 !== null && m.l100 <= 6.5 ? 'var(--gfx-accent)' : m.l100 !== null && m.l100 > 8.0 ? 'var(--gfx-warn)' : 'var(--gfx-line)';
-      return `<g data-chart-trip="${t.id}" style="cursor:pointer;"><rect x="${x}" y="${y}" width="${bw}" height="${bh}" rx="4" fill="${fill}"/><text x="${x + bw / 2}" y="${y - 6}" text-anchor="middle" fill="var(--gfx-text)" font-size="12" font-weight="700">${fmt(m.km, 0)}</text><text x="${x + bw / 2}" y="${h - 10}" text-anchor="middle" fill="var(--gfx-muted)" font-size="12">#${t.id}</text></g>`;
+      return `<g data-chart-trip="${t.id}" style="cursor:pointer;"><rect x="${x}" y="${y}" width="${bw}" height="${bh}" rx="4" fill="${fill}"/><text x="${x + bw / 2}" y="${y - 6}" text-anchor="middle" fill="var(--gfx-text)" font-size="12" font-weight="700">${fmt(m.km, 1)}</text><text x="${x + bw / 2}" y="${h - 10}" text-anchor="middle" fill="var(--gfx-muted)" font-size="12">#${t.id}</text></g>`;
     }).join('');
     $('#ov-chart').innerHTML = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;min-width:460px;height:auto;" role="img" aria-label="Biểu đồ 10 chuyến đi gần nhất"><line x1="${padL}" y1="${padT + ch}" x2="${w - 12}" y2="${padT + ch}" stroke="var(--gfx-line)"/><text x="${padL - 8}" y="${padT + 4}" text-anchor="end" fill="var(--gfx-muted)" font-size="12">${Math.round(maxKm)}</text><text x="${padL - 8}" y="${padT + ch + 4}" text-anchor="end" fill="var(--gfx-muted)" font-size="12">0</text>${bars}</svg>`;
     $$('[data-chart-trip]').forEach((g) => g.addEventListener('click', () => {
       selectedTripId = Number(g.dataset.chartTrip);
       renderJourneys();
-      activateTab($('#tab-btn-journeys'));
+      selectPanel('journeys');
     }));
   }
 
@@ -286,16 +362,398 @@
     $('#dialog-trip').showModal();
   }
 
+  const COST_META = {
+    fuel: { label: 'Nhiên liệu', color: 'var(--gfx-accent)', pill: 'gfx-pill-accent' },
+    toll: { label: 'Phí đường bộ', color: '#4d9de0', pill: '' },
+    maintenance: { label: 'Bảo dưỡng', color: '#38bdf8', pill: '' },
+    replacement: { label: 'Thay thế', color: 'var(--gfx-danger)', pill: 'gfx-pill-danger' },
+    inspection: { label: 'Đăng kiểm + Phí ĐB', color: 'var(--gfx-warn)', pill: 'gfx-pill-warn' },
+    insurance: { label: 'Bảo hiểm', color: '#a78bfa', pill: '' }
+  };
+  const DUE_CATS = ['inspection', 'insurance'];
+  const ATTACH_CATS = ['maintenance', 'replacement', 'inspection', 'insurance'];
+
+  function latestFuelPrice() {
+    const last = (data?.fillups || []).find((f) => Number(f.price_vnd) > 0);
+    if (last) {
+      return {
+        price: Math.round(Number(last.price_vnd)),
+        hint: `Gợi ý từ đợt nhập ngày ${fmtDateVN(last.date)} (${fmt(last.price_vnd)} đ/L)`
+      };
+    }
+    const defPrice = Math.round(Number(data?.settings?.fuel_price_vnd || 21000));
+    return { price: defPrice, hint: `Gợi ý theo đơn giá mặc định (${fmt(defPrice)} đ/L)` };
+  }
+
+  function computeBrvdFuelSinceLast() {
+    const lastDate = data?.fillups?.[0]?.date || '';
+    return (data?.trips || []).reduce((acc, t) => {
+      const tDate = (t.recorded_at || '').slice(0, 10);
+      if (!lastDate || tDate > lastDate) return acc + ((t.flags & 1) ? t.fuel_ml / 1000 : 0);
+      return acc;
+    }, 0);
+  }
+
+  function renderFuelPreview(amountSel, priceSel, mafSel, litersSel, diffSel) {
+    const amount = parseFloat($(amountSel).value);
+    const price = parseFloat($(priceSel).value);
+    const brvdL = parseFloat($(mafSel).value);
+    if (amount > 0 && price > 0) {
+      const liters = amount / price;
+      $(litersSel).textContent = `${liters.toFixed(2)} L`;
+      if (brvdL > 0) {
+        const diffPct = ((brvdL - liters) / liters) * 100;
+        const k = liters / brvdL;
+        $(diffSel).textContent = Math.abs(diffPct) < 2
+          ? `Rất chuẩn! (hệ số k = ${k.toFixed(2)})`
+          : diffPct > 0
+            ? `BRVD ước tính cao hơn hóa đơn +${diffPct.toFixed(1)}% (k = ${k.toFixed(2)})`
+            : `BRVD ước tính thấp hơn hóa đơn ${diffPct.toFixed(1)}% (k = ${k.toFixed(2)})`;
+      } else {
+        $(diffSel).textContent = 'Để trống xăng BRVD nếu chỉ muốn nhập nhanh';
+      }
+    } else {
+      $(litersSel).textContent = '-- L';
+      $(diffSel).textContent = 'Nhập số tiền & đơn giá để xem trước';
+    }
+  }
+
+  function updateQuickFuelPreview() {
+    renderFuelPreview('#qf-amount', '#qf-price', '#qf-maf', '#qf-calc-liters', '#qf-calc-diff');
+  }
+
+  function openQuickFuelDialog() {
+    const { price, hint } = latestFuelPrice();
+    $('#qf-date').value = isoDate(new Date());
+    $('#qf-amount').value = '';
+    $('#qf-price').value = String(price);
+    $('#qf-price-hint').textContent = hint;
+    $('#qf-odo').value = '';
+    $('#qf-km').value = '';
+    $('#qf-maf').value = '';
+    $('#qf-note').value = '';
+    $('#qf-apply').checked = true;
+    $('#qf-err').hidden = true;
+    updateQuickFuelPreview();
+    $('#dialog-quick-fuel').showModal();
+    setTimeout(() => $('#qf-amount').focus(), 30);
+  }
+
+  function updateFuelCalcPreview() {
+    renderFuelPreview('#fu-amount', '#fu-price', '#fu-maf', '#fu-calc-liters', '#fu-calc-diff');
+  }
+
+  function daysUntil(dateStr) {
+    if (!dateStr) return null;
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr));
+    if (!m) return null;
+    const target = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    return Math.round((target - today) / 86400000);
+  }
+
+  function fmtDateVN(dateStr) {
+    if (!dateStr) return '--';
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr));
+    return m ? `${m[3]}/${m[2]}/${m[1]}` : String(dateStr);
+  }
+
+  function dueStatus(dateStr) {
+    const days = daysUntil(dateStr);
+    if (days === null) return { days: null, tone: 'muted', cls: '', label: 'Chưa cập nhật', alert: false };
+    if (days < 0) return { days, tone: 'danger', cls: 'gfx-pill-danger', label: `Quá hạn ${-days} ngày`, alert: true };
+    if (days === 0) return { days, tone: 'danger', cls: 'gfx-pill-danger', label: 'Hết hạn hôm nay', alert: true };
+    if (days <= DUE_WARN_DAYS) return { days, tone: 'warn', cls: 'gfx-pill-warn', label: `Còn ${days} ngày · Gần hạn`, alert: true };
+    return { days, tone: 'accent', cls: 'gfx-pill-accent', label: `Còn ${days} ngày`, alert: false };
+  }
+
+  function formatDueCountdown(dateStr, emptyText) {
+    if (!dateStr) return emptyText;
+    const daysLeft = daysUntil(dateStr);
+    if (daysLeft === null) return `Hạn: ${dateStr}`;
+    const txt = daysLeft < 0 ? `quá hạn ${-daysLeft} ngày` : daysLeft === 0 ? 'hết hạn hôm nay' : `còn ${daysLeft} ngày`;
+    return `Hạn: ${fmtDateVN(dateStr)} (${txt})`;
+  }
+
+  function latestDocRecord(category) {
+    const list = (data.expenses || []).filter((ex) => ex.category === category);
+    if (!list.length) return null;
+    const withDue = list.filter((ex) => ex.next_due_date);
+    if (withDue.length) {
+      return withDue.reduce((best, cur) => (cur.next_due_date > best.next_due_date ? cur : best));
+    }
+    return list[0];
+  }
+
+  function renderOverviewDocs() {
+    const defs = [
+      {
+        cat: 'inspection',
+        title: 'Đăng kiểm + Phí đường bộ',
+        icon: '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
+        emptyHint: 'Thêm kỳ đăng kiểm mới trong Cost Management để tự động nhắc hạn.'
+      },
+      {
+        cat: 'insurance',
+        title: 'Hợp đồng Bảo hiểm',
+        icon: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+        emptyHint: 'Lưu ngày hết hạn & đính kèm hợp đồng BH (PDF/ảnh) để tra cứu nhanh.'
+      }
+    ];
+
+    const alerts = [];
+    let hasDanger = false;
+
+    $('#ov-docs-grid').innerHTML = defs.map((d) => {
+      const rec = latestDocRecord(d.cat);
+      const dueDate = rec?.next_due_date || '';
+      const st = dueStatus(dueDate);
+      if (st.alert) {
+        if (st.tone === 'danger') hasDanger = true;
+        alerts.push(`<strong>${esc(d.title)}</strong>: ${esc(st.label)} (hạn ${esc(fmtDateVN(dueDate))})`);
+      }
+      const wellCls = st.tone === 'danger' ? 'icon-well icon-well-danger' : st.tone === 'warn' ? 'icon-well icon-well-warn' : 'icon-well';
+      const atts = rec?.attachments || [];
+      const metaLine = rec
+        ? `${esc(rec.title)} · ${fmt(rec.amount_vnd || 0)} đ${rec.date ? ` (${fmtDateVN(rec.date)})` : ''}`
+        : d.emptyHint;
+      const attLinks = atts.length
+        ? `<div class="att-pills">${atts.slice(0, 3).map((a, i) => `<a href="/api/attachments/${a.id}" target="_blank" rel="noopener" class="att-pill" title="${esc(a.filename)}">File ${i + 1}</a>`).join('')}${atts.length > 3 ? `<span class="text-xs gfx-muted">+${atts.length - 3}</span>` : ''}</div>`
+        : '';
+      return `<div class="gfx-surface stack-sm" style="border-color:${st.tone === 'danger' ? 'var(--gfx-danger)' : st.tone === 'warn' ? 'var(--gfx-warn)' : 'var(--gfx-line)'};">
+        <div class="flex-between">
+          <span class="flex-row" style="min-width:0;">
+            <span class="${wellCls}" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${d.icon}</svg></span>
+            <strong class="text-sm">${esc(d.title)}</strong>
+          </span>
+          <span class="gfx-pill ${st.cls} gfx-num">${esc(st.label)}</span>
+        </div>
+        <div class="flex-between text-xs">
+          <span class="gfx-muted">Hạn kế tiếp: <strong class="gfx-num" style="color:${st.tone === 'danger' ? 'var(--gfx-danger)' : st.tone === 'warn' ? 'var(--gfx-warn)' : 'var(--gfx-text)'};">${dueDate ? esc(fmtDateVN(dueDate)) : '--'}</strong></span>
+          <button type="button" class="gfx-btn" style="padding:3px 9px;" data-jump-cost="${d.cat}">${rec ? 'Xem / Cập nhật' : 'Thêm ngay'}</button>
+        </div>
+        <p class="text-xs gfx-muted">${metaLine}</p>
+        ${attLinks}
+      </div>`;
+    }).join('');
+
+    $$('[data-jump-cost]').forEach((b) => b.addEventListener('click', () => {
+      activeCostTab = b.dataset.jumpCost;
+      renderFuel();
+      selectPanel('fuel');
+    }));
+
+    const banner = $('#ov-expiry-alert');
+    if (alerts.length) {
+      banner.className = `gfx-alert-banner ${hasDanger ? 'gfx-alert-danger' : 'gfx-alert-warn'}`;
+      banner.innerHTML = `
+        <div class="flex-row" style="min-width:0; flex:1;">
+          <span class="icon-well ${hasDanger ? 'icon-well-danger' : 'icon-well-warn'}" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+          </span>
+          <div class="text-xs" style="line-height:1.45;">
+            <strong style="color:${hasDanger ? 'var(--gfx-danger)' : 'var(--gfx-warn)'};display:block;font-size:13px;">${hasDanger ? 'Cảnh báo giấy tờ xe đã/sắp hết hạn' : 'Nhắc lịch gia hạn giấy tờ xe'}</strong>
+            <span>${alerts.join(' · ')}</span>
+          </div>
+        </div>
+        <button type="button" class="gfx-btn" id="btn-alert-goto-cost">Mở Cost Management</button>`;
+      banner.hidden = false;
+      $('#btn-alert-goto-cost')?.addEventListener('click', () => {
+        activeCostTab = latestDocRecord('inspection') && dueStatus(latestDocRecord('inspection').next_due_date).alert ? 'inspection' : 'insurance';
+        renderFuel();
+        selectPanel('fuel');
+      });
+    } else {
+      banner.hidden = true;
+      banner.innerHTML = '';
+    }
+  }
+
+  function isoDate(d) {
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  }
+
+  function applyCostPreset(range) {
+    const now = new Date();
+    const y = now.getFullYear(), m = now.getMonth();
+    costFilter.range = range;
+    if (range === 'all') { costFilter.from = ''; costFilter.to = ''; }
+    else if (range === 'this_month') {
+      costFilter.from = isoDate(new Date(y, m, 1));
+      costFilter.to = isoDate(new Date(y, m + 1, 0));
+    } else if (range === 'last_month') {
+      costFilter.from = isoDate(new Date(y, m - 1, 1));
+      costFilter.to = isoDate(new Date(y, m, 0));
+    } else if (range === 'this_quarter') {
+      const q = Math.floor(m / 3) * 3;
+      costFilter.from = isoDate(new Date(y, q, 1));
+      costFilter.to = isoDate(new Date(y, q + 3, 0));
+    } else if (range === 'this_year') {
+      costFilter.from = `${y}-01-01`;
+      costFilter.to = `${y}-12-31`;
+    }
+    $('#cm-filter-from').value = costFilter.from;
+    $('#cm-filter-to').value = costFilter.to;
+  }
+
+  function matchesCostFilter(dateStr, text) {
+    if (costFilter.from && (!dateStr || dateStr < costFilter.from)) return false;
+    if (costFilter.to && (!dateStr || dateStr > costFilter.to)) return false;
+    if (costFilter.q && !(text || '').toLowerCase().includes(costFilter.q)) return false;
+    return true;
+  }
+
   function renderFuel() {
+    const allFillups = data.fillups || [];
+    const allExpenses = data.expenses || [];
+    const fillups = allFillups.filter((f) =>
+      matchesCostFilter(f.date, `đổ xăng nhiên liệu ${f.note || ''} ${f.date}`));
+    const expenses = allExpenses.filter((ex) => {
+      const attNames = (ex.attachments || []).map((a) => a.filename).join(' ');
+      return matchesCostFilter(ex.date, `${ex.title || ''} ${ex.note || ''} ${attNames} ${ex.attachment_name || ''} ${COST_META[ex.category]?.label || ''}`);
+    });
+
+    const sum = { fuel: 0, toll: 0, maintenance: 0, replacement: 0, inspection: 0, insurance: 0 };
+    fillups.forEach((f) => { sum.fuel += Math.round(f.actual_l * f.price_vnd); });
+    // Expiry countdown always reflects latest record overall (even when filtering past months)
+    let nextInspectDue = '';
+    let nextInsureDue = '';
+    allExpenses.forEach((ex) => {
+      if (ex.category === 'inspection' && ex.next_due_date && (!nextInspectDue || ex.next_due_date > nextInspectDue)) nextInspectDue = ex.next_due_date;
+      if (ex.category === 'insurance' && ex.next_due_date && (!nextInsureDue || ex.next_due_date > nextInsureDue)) nextInsureDue = ex.next_due_date;
+    });
+    expenses.forEach((ex) => {
+      if (sum[ex.category] !== undefined) sum[ex.category] += Number(ex.amount_vnd || 0);
+    });
+    const grand = Object.values(sum).reduce((a, b) => a + b, 0);
+    const totalItems = fillups.length + expenses.length;
+
+    $$('[data-cost-range]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.costRange === costFilter.range)));
+    $('#cm-filter-cat').value = activeCostTab;
+    const rangeLabel = (costFilter.from || costFilter.to) ? `${costFilter.from || '...'} → ${costFilter.to || '...'}` : 'Toàn bộ thời gian';
+    const catLabel = activeCostTab === 'all' ? 'Tất cả hạng mục' : (COST_META[activeCostTab]?.label || activeCostTab);
+    $('#cm-filter-meta').textContent = `${rangeLabel} · ${catLabel} · ${totalItems} mục`;
+
+    $('#cm-total').textContent = fmt(grand);
+    $('#cm-total-sub').textContent = `${totalItems} khoản chi đã ghi`;
+    $('#cm-fuel').textContent = fmt(sum.fuel);
+    $('#cm-fuel-sub').textContent = `${fillups.length} lần đổ · k = ${data.settings.fuel_factor_k.toFixed(2)}`;
+    $('#cm-toll').textContent = fmt(sum.toll);
+    $('#cm-maint').textContent = fmt(sum.maintenance);
+    $('#cm-replace').textContent = fmt(sum.replacement);
+    $('#cm-inspect').textContent = fmt(sum.inspection);
+    $('#cm-inspect-due').textContent = formatDueCountdown(nextInspectDue, 'Chưa lưu hạn đăng kiểm');
+    $('#cm-insurance').textContent = fmt(sum.insurance);
+    $('#cm-insurance-due').textContent = formatDueCountdown(nextInsureDue, 'Chưa lưu hạn bảo hiểm');
+
+    // Active sub-tab visibility
+    $$('[data-cost-tab]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.costTab === activeCostTab)));
+    const isAll = activeCostTab === 'all';
+    const isFuel = activeCostTab === 'fuel';
+    const isToll = activeCostTab === 'toll';
+    $('#cm-breakdown-card').hidden = !isAll;
+    $('#cm-fuel-section').hidden = !isFuel;
+    $('#cm-fuel-table-card').hidden = !isFuel;
+    $('#cm-toll-import-card').hidden = !isToll;
+    $('#cm-expense-section').hidden = isAll || isFuel;
+    $('#cm-ledger-card').hidden = isFuel;
+
+    if (!isAll && !isFuel) {
+      $('#exp-cat').value = activeCostTab;
+      $('#exp-due-wrap').hidden = !DUE_CATS.includes(activeCostTab);
+      $('#exp-file-wrap').hidden = !ATTACH_CATS.includes(activeCostTab);
+      $('#exp-form-title').textContent = `Thêm khoản ${COST_META[activeCostTab]?.label || 'chi phí'}`;
+    }
+
+    // Breakdown stacked bar
+    const cats = ['fuel', 'toll', 'maintenance', 'replacement', 'inspection', 'insurance'];
+    if (grand > 0) {
+      $('#cm-breakdown-bar').innerHTML = cats.filter((c) => sum[c] > 0).map((c) => {
+        const pct = (sum[c] / grand) * 100;
+        return `<div class="flash-seg" style="width:${pct.toFixed(2)}%;background:${COST_META[c].color};color:#04151e;" title="${COST_META[c].label}: ${fmt(sum[c])} đ (${pct.toFixed(1)}%)">${pct >= 10 ? Math.round(pct) + '%' : ''}</div>`;
+      }).join('');
+      $('#cm-breakdown-legend').innerHTML = cats.map((c) => {
+        const pct = Math.round((sum[c] / grand) * 100);
+        return `<span class="flex-row" style="gap:5px;"><span style="width:10px;height:10px;border-radius:3px;background:${COST_META[c].color};display:inline-block;"></span>${COST_META[c].label}: <strong class="gfx-num" style="color:var(--gfx-text);">${pct}%</strong></span>`;
+      }).join('');
+      $('#cm-breakdown-meta').textContent = `Tổng ${fmt(grand)} đ`;
+    } else {
+      $('#cm-breakdown-bar').innerHTML = '<div class="flash-seg" style="width:100%;background:var(--gfx-elevated);color:var(--gfx-muted);">Chưa có dữ liệu chi phí</div>';
+      $('#cm-breakdown-legend').innerHTML = '';
+      $('#cm-breakdown-meta').textContent = '0 đ';
+    }
+
+    // Fuel card & table
+    const lp = latestFuelPrice();
     $('#fuel-k-cur').textContent = data.settings.fuel_factor_k.toFixed(2);
-    $('#fuel-price-cur').textContent = `${fmt(data.settings.fuel_price_vnd)} đ/L`;
-    $('#fu-date').value = $('#fu-date').value || new Date().toISOString().slice(0, 10);
-    $('#fuel-tbody').innerHTML = data.fillups.length ? data.fillups.map((f) => {
-      const k = f.actual_l / f.maf_l;
-      const l100 = (f.actual_l / f.distance_km) * 100;
+    $('#fuel-price-cur').textContent = `${fmt(lp.price)} đ/L`;
+    const today = isoDate(new Date());
+    $('#fu-date').value = $('#fu-date').value || today;
+    $('#exp-date').value = $('#exp-date').value || today;
+    if (!$('#fu-price').dataset.touched) $('#fu-price').value = String(lp.price);
+    updateFuelCalcPreview();
+
+    $('#fuel-tbody').innerHTML = fillups.length ? fillups.map((f) => {
+      const hasMaf = Number(f.maf_l) > 0;
+      const hasDist = Number(f.distance_km) > 0;
+      const kTxt = hasMaf ? (f.actual_l / f.maf_l).toFixed(2) : '--';
+      const l100Txt = hasDist ? `${fmt((f.actual_l / f.distance_km) * 100, 1)} L/100` : '--';
+      const volTxt = hasMaf ? `${fmt(f.actual_l, 2)} / ${fmt(f.maf_l, 2)} L` : `${fmt(f.actual_l, 2)} L <span class="text-xs gfx-muted">(nhanh)</span>`;
       const bill = Math.round(f.actual_l * f.price_vnd);
-      return `<tr><th scope="row">${esc(f.date)}</th><td data-label="ODO" class="text-right">${fmt(f.odo_km)}</td><td data-label="Quãng đường" class="text-right">${fmt(f.distance_km, 1)} km</td><td data-label="Thực / MAF" class="text-right">${fmt(f.actual_l, 2)} / ${fmt(f.maf_l, 2)} L</td><td data-label="Hệ số k" class="text-right gfx-accent font-bold">${k.toFixed(2)}</td><td data-label="Tiêu hao" class="text-right">${fmt(l100, 1)} L/100</td><td data-label="Thành tiền" class="text-right font-bold">${fmt(bill)} đ</td></tr>`;
-    }).join('') : '<tr><td colspan="7" class="gfx-muted">Chưa có lần đổ xăng nào được lưu.</td></tr>';
+      return `<tr><th scope="row">${esc(f.date)}</th><td data-label="ODO" class="text-right">${f.odo_km > 0 ? fmt(f.odo_km) : '--'}</td><td data-label="Quãng đường" class="text-right">${hasDist ? fmt(f.distance_km, 1) + ' km' : '--'}</td><td data-label="Thực / BRVD" class="text-right">${volTxt}</td><td data-label="Hệ số k" class="text-right gfx-accent font-bold">${kTxt}</td><td data-label="Tiêu hao" class="text-right">${l100Txt}</td><td data-label="Thành tiền" class="text-right font-bold">${fmt(bill)} đ</td><td data-label="Xóa" class="text-right"><button type="button" class="gfx-btn gfx-btn-danger" data-del-fillup="${f.id}">Xóa</button></td></tr>`;
+    }).join('') : '<tr><td colspan="8" class="gfx-muted">Chưa có lần đổ xăng nào được lưu.</td></tr>';
+
+    // Unified ledger table
+    const ledger = [];
+    if (isAll) {
+      fillups.forEach((f) => ledger.push({
+        kind: 'fillup', id: f.id, cat: 'fuel', date: f.date,
+        title: `Đổ xăng ${fmt(f.actual_l, 2)} L (${fmt(f.price_vnd)} đ/L)` + (f.note ? ` — ${f.note}` : ''),
+        odo: f.odo_km, amount: Math.round(f.actual_l * f.price_vnd), due: '', attachments: []
+      }));
+    }
+    expenses.forEach((ex) => {
+      if (isAll || ex.category === activeCostTab) {
+        ledger.push({
+          kind: 'expense', id: ex.id, cat: ex.category, date: ex.date,
+          title: ex.title + (ex.note ? ` — ${ex.note}` : ''), odo: ex.odo_km,
+          amount: Number(ex.amount_vnd || 0), due: ex.next_due_date || '',
+          attachments: Array.isArray(ex.attachments) ? ex.attachments : []
+        });
+      }
+    });
+    ledger.sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.id - a.id);
+
+    $('#ledger-cap').textContent = isAll ? 'Sổ chi phí Honda BR-V (tất cả khoản chi)' : `Lịch sử ${COST_META[activeCostTab]?.label || ''}`;
+    $('#ledger-tbody').innerHTML = ledger.length ? ledger.map((r) => {
+      const meta = COST_META[r.cat] || { label: r.cat, pill: '' };
+      const delAttr = r.kind === 'fillup' ? `data-del-fillup="${r.id}"` : `data-del-exp="${r.id}"`;
+      const dueHtml = r.due ? `<br/><span class="text-xs gfx-warn">Hạn kế: ${esc(fmtDateVN(r.due))}</span>` : '';
+      let fileHtml = '<span class="gfx-muted text-xs">--</span>';
+      if (r.kind === 'expense' && ATTACH_CATS.includes(r.cat)) {
+        const atts = r.attachments || [];
+        const pills = atts.slice(0, 2).map((a, i) => `<a href="/api/attachments/${a.id}" target="_blank" rel="noopener" class="att-pill" title="${esc(a.filename)}">${esc(a.filename.length > 14 ? 'File ' + (i + 1) : a.filename)}</a>`).join('');
+        const more = atts.length > 2 ? `<span class="text-xs gfx-muted">+${atts.length - 2}</span>` : '';
+        const btnLabel = atts.length ? `Quản lý (${atts.length}/${MAX_ATT_FILES})` : `+ File (0/${MAX_ATT_FILES})`;
+        fileHtml = `<div class="att-pills">${pills}${more}<button type="button" class="gfx-btn" style="padding:2px 8px;" data-manage-att="${r.id}">${btnLabel}</button></div>`;
+      }
+      return `<tr><th scope="row">${esc(r.date)}</th><td data-label="Nhóm"><span class="gfx-pill ${meta.pill}">${esc(meta.label)}</span></td><td data-label="Nội dung">${esc(r.title)}${dueHtml}</td><td data-label="File">${fileHtml}</td><td data-label="ODO" class="text-right">${r.odo ? fmt(r.odo) + ' km' : '--'}</td><td data-label="Số tiền" class="text-right font-bold">${fmt(r.amount)} đ</td><td data-label="Xóa" class="text-right"><button type="button" class="gfx-btn gfx-btn-danger" ${delAttr}>Xóa</button></td></tr>`;
+    }).join('') : '<tr><td colspan="7" class="gfx-muted">Chưa có khoản chi nào trong mục này.</td></tr>';
+
+    $$('[data-manage-att]').forEach((b) => b.addEventListener('click', () => openAttDialog(Number(b.dataset.manageAtt))));
+
+    $$('[data-del-fillup]').forEach((b) => b.addEventListener('click', async () => {
+      await api(`/api/fuel/fillups/${b.dataset.delFillup}`, { method: 'DELETE' });
+      toast('Đã xóa hóa đơn đổ xăng.');
+      refresh();
+    }));
+    $$('[data-del-exp]').forEach((b) => b.addEventListener('click', async () => {
+      await api(`/api/expenses/${b.dataset.delExp}`, { method: 'DELETE' });
+      toast('Đã xóa khoản chi phí.');
+      refresh();
+    }));
   }
 
   function renderHealth() {
@@ -350,9 +808,7 @@
       const res = await api(`/api/logs/${encodeURIComponent(filename)}`);
       currentLogText = res.content || '';
       renderLogFilter();
-    } catch (e) {
-      $('#log-viewer').textContent = e.message;
-    }
+    } catch (e) { $('#log-viewer').textContent = e.message; }
   }
 
   function renderLogFilter() {
@@ -411,6 +867,7 @@
       renderHealth();
       renderSync();
       renderOta();
+      if ($('#dialog-att').open && activeAttExpenseId !== null) renderAttDialog();
     } catch (e) {
       if (e.message !== 'Unauthorized') toast(`Lỗi tải dữ liệu: ${esc(e.message)}`, true);
     }
@@ -427,10 +884,7 @@
       await api('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: $('#login-password').value }) });
       $('#login-password').value = '';
       showApp();
-    } catch (err) {
-      $('#login-error').textContent = err.message;
-      $('#login-error').hidden = false;
-    }
+    } catch (err) { $('#login-error').textContent = err.message; $('#login-error').hidden = false; }
   });
   $('#btn-logout').addEventListener('click', async () => { await fetch('/api/auth/logout', { method: 'POST' }); showLogin(); });
   $('#btn-refresh').addEventListener('click', refresh);
@@ -455,6 +909,210 @@
     refresh();
   });
 
+  $$('[data-cost-tab]').forEach((b) => b.addEventListener('click', () => {
+    activeCostTab = b.dataset.costTab;
+    renderFuel();
+  }));
+  $$('[data-cost-range]').forEach((b) => b.addEventListener('click', () => {
+    applyCostPreset(b.dataset.costRange);
+    renderFuel();
+  }));
+  $('#cm-filter-from').addEventListener('change', (e) => {
+    costFilter.from = e.target.value;
+    costFilter.range = 'custom';
+    renderFuel();
+  });
+  $('#cm-filter-to').addEventListener('change', (e) => {
+    costFilter.to = e.target.value;
+    costFilter.range = 'custom';
+    renderFuel();
+  });
+  $('#cm-filter-cat').addEventListener('change', (e) => {
+    activeCostTab = e.target.value;
+    renderFuel();
+  });
+  $('#cm-filter-q').addEventListener('input', (e) => {
+    costFilter.q = (e.target.value || '').trim().toLowerCase();
+    renderFuel();
+  });
+  $('#btn-cost-reset-filter').addEventListener('click', () => {
+    activeCostTab = 'all';
+    costFilter = { range: 'all', from: '', to: '', q: '' };
+    $('#cm-filter-from').value = '';
+    $('#cm-filter-to').value = '';
+    $('#cm-filter-q').value = '';
+    renderFuel();
+  });
+  $('#exp-cat').addEventListener('change', (e) => {
+    const val = e.target.value;
+    $('#exp-due-wrap').hidden = !DUE_CATS.includes(val);
+    $('#exp-file-wrap').hidden = !ATTACH_CATS.includes(val);
+  });
+
+  $('#btn-ov-goto-cost').addEventListener('click', () => {
+    activeCostTab = 'all';
+    renderFuel();
+    selectPanel('fuel');
+  });
+
+  $('#exp-file').addEventListener('change', (e) => {
+    const files = Array.from(e.target.files || []);
+    const hint = $('#exp-file-hint');
+    if (!files.length) {
+      hint.className = 'text-xs gfx-muted';
+      hint.textContent = 'Chọn nhiều file PDF, JPG, PNG cùng lúc hoặc bổ sung sau ở bảng.';
+      return;
+    }
+    const tooBig = files.find((f) => f.size > MAX_ATT_BYTES);
+    if (files.length > MAX_ATT_FILES) {
+      hint.className = 'text-xs gfx-danger';
+      hint.textContent = `Đã chọn ${files.length} file — vượt quá tối đa ${MAX_ATT_FILES} file/mục.`;
+    } else if (tooBig) {
+      hint.className = 'text-xs gfx-danger';
+      hint.textContent = `File "${tooBig.name}" vượt quá giới hạn 10 MB.`;
+    } else {
+      hint.className = 'text-xs gfx-accent';
+      hint.textContent = `Đã chọn ${files.length}/${MAX_ATT_FILES} file sẵn sàng tải lên.`;
+    }
+  });
+
+  function renderAttDialog() {
+    const ex = (data?.expenses || []).find((x) => x.id === activeAttExpenseId);
+    if (!ex) { $('#dialog-att').close(); activeAttExpenseId = null; return; }
+    const atts = Array.isArray(ex.attachments) ? ex.attachments : [];
+    const remain = Math.max(0, MAX_ATT_FILES - atts.length);
+    $('#att-dlg-meta').textContent = `${COST_META[ex.category]?.label || ex.category} · ${fmtDateVN(ex.date)}`;
+    $('#att-dlg-title').textContent = ex.title;
+    $('#att-dlg-slots').textContent = `Đang có ${atts.length}/${MAX_ATT_FILES} file · còn thêm được ${remain}`;
+    $('#att-dlg-err').hidden = true;
+    $('#att-dlg-list').innerHTML = atts.length ? atts.map((a) => `
+      <div class="att-item">
+        <div style="min-width:0; flex:1;">
+          <div class="att-item-name" title="${esc(a.filename)}">${esc(a.filename)}</div>
+          <div class="text-xs gfx-muted gfx-num">${fmtBytes(a.size_bytes || 0)}</div>
+        </div>
+        <div class="flex-row" style="flex-shrink:0;">
+          <a href="/api/attachments/${a.id}" target="_blank" rel="noopener" class="gfx-btn" style="text-decoration:none;padding:4px 10px;">Xem</a>
+          <button type="button" class="gfx-btn gfx-btn-danger" style="padding:4px 10px;" data-del-att="${a.id}">Xóa</button>
+        </div>
+      </div>`).join('') : '<p class="text-xs gfx-muted">Chưa có file đính kèm nào cho khoản chi này.</p>';
+
+    $$('[data-del-att]').forEach((b) => b.addEventListener('click', async () => {
+      try {
+        await api(`/api/attachments/${b.dataset.delAtt}`, { method: 'DELETE' });
+        toast('Đã xóa file đính kèm.');
+        refresh();
+      } catch (err) {
+        $('#att-dlg-err').textContent = err.message;
+        $('#att-dlg-err').hidden = false;
+      }
+    }));
+
+    $('#att-upload-input').disabled = remain === 0;
+    $('#btn-att-upload').disabled = remain === 0;
+  }
+
+  function openAttDialog(expenseId) {
+    activeAttExpenseId = expenseId;
+    $('#att-upload-input').value = '';
+    renderAttDialog();
+    $('#dialog-att').showModal();
+  }
+
+  $('#dialog-att').addEventListener('close', () => { activeAttExpenseId = null; });
+  $('#att-upload-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (activeAttExpenseId === null) return;
+    const files = Array.from($('#att-upload-input').files || []);
+    if (!files.length) {
+      $('#att-dlg-err').textContent = 'Hãy chọn ít nhất 1 file (PDF, JPG, PNG).';
+      $('#att-dlg-err').hidden = false;
+      return;
+    }
+    const ex = (data?.expenses || []).find((x) => x.id === activeAttExpenseId);
+    const curCount = (ex?.attachments || []).length;
+    if (curCount + files.length > MAX_ATT_FILES) {
+      $('#att-dlg-err').textContent = `Tối đa ${MAX_ATT_FILES} file/mục (đang có ${curCount}, còn thêm được ${Math.max(0, MAX_ATT_FILES - curCount)}).`;
+      $('#att-dlg-err').hidden = false;
+      return;
+    }
+    const tooBig = files.find((f) => f.size > MAX_ATT_BYTES);
+    if (tooBig) {
+      $('#att-dlg-err').textContent = `File "${tooBig.name}" vượt quá 10 MB.`;
+      $('#att-dlg-err').hidden = false;
+      return;
+    }
+    $('#att-dlg-err').hidden = true;
+    $('#btn-att-upload').disabled = true;
+    try {
+      const fd = new FormData();
+      files.forEach((f) => fd.append('files', f));
+      const res = await api(`/api/expenses/${activeAttExpenseId}/attachments`, { method: 'POST', body: fd });
+      $('#att-upload-input').value = '';
+      toast(`Đã tải lên <strong>${res.added}</strong> file (${res.total}/${MAX_ATT_FILES}).`);
+      await refresh();
+    } catch (err) {
+      $('#att-dlg-err').textContent = err.message;
+      $('#att-dlg-err').hidden = false;
+    } finally {
+      renderAttDialog();
+    }
+  });
+
+  $('#expense-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const cat = $('#exp-cat').value;
+      const files = Array.from($('#exp-file').files || []);
+      if (ATTACH_CATS.includes(cat)) {
+        if (files.length > MAX_ATT_FILES) {
+          toast(`Tối đa ${MAX_ATT_FILES} file cho mỗi mục chi phí.`, true);
+          return;
+        }
+        const tooBig = files.find((f) => f.size > MAX_ATT_BYTES);
+        if (tooBig) {
+          toast(`File "${esc(tooBig.name)}" vượt quá giới hạn 10 MB.`, true);
+          return;
+        }
+      }
+      const fd = new FormData();
+      fd.append('category', cat);
+      fd.append('date', $('#exp-date').value);
+      fd.append('title', $('#exp-title').value);
+      fd.append('amount_vnd', $('#exp-amount').value);
+      fd.append('odo_km', $('#exp-odo').value.trim());
+      fd.append('next_due_date', DUE_CATS.includes(cat) ? $('#exp-due').value : '');
+      fd.append('note', $('#exp-note').value);
+      if (ATTACH_CATS.includes(cat)) files.forEach((f) => fd.append('files', f));
+      const res = await api('/api/expenses', { method: 'POST', body: fd });
+      $('#exp-title').value = '';
+      $('#exp-amount').value = '';
+      $('#exp-note').value = '';
+      $('#exp-file').value = '';
+      $('#exp-file-hint').className = 'text-xs gfx-muted';
+      $('#exp-file-hint').textContent = 'Chọn nhiều file PDF, JPG, PNG cùng lúc hoặc bổ sung sau ở bảng.';
+      toast(`Đã lưu khoản chi vào SQLite${res.attachment_count ? ` (${res.attachment_count} file)` : ''}.`);
+      refresh();
+    } catch (err) { toast(esc(err.message), true); }
+  });
+
+  // Fuel live auto-calc & 1-click autofill from synced trips
+  $('#fu-amount').addEventListener('input', updateFuelCalcPreview);
+  $('#fu-price').addEventListener('input', () => { $('#fu-price').dataset.touched = '1'; updateFuelCalcPreview(); });
+  $('#fu-maf').addEventListener('input', updateFuelCalcPreview);
+  $('#btn-autofill-maf').addEventListener('click', () => {
+    const lastDate = data.fillups?.[0]?.date || '';
+    const sumL = (data.trips || []).reduce((acc, t) => {
+      const tDate = (t.recorded_at || '').slice(0, 10);
+      if (!lastDate || tDate > lastDate) return acc + ((t.flags & 1) ? t.fuel_ml / 1000 : 0);
+      return acc;
+    }, 0);
+    if (sumL <= 0) { toast('Chưa có chuyến đi mới có dữ liệu xăng BRVD.', true); return; }
+    $('#fu-maf').value = sumL.toFixed(2);
+    updateFuelCalcPreview();
+    toast(`Đã điền tổng <strong>${sumL.toFixed(2)} L</strong> từ các chuyến đi BRVD.`);
+  });
+
   $('#fillup-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
@@ -462,11 +1120,51 @@
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           date: $('#fu-date').value, odo_km: +$('#fu-odo').value, distance_km: +$('#fu-km').value,
-          actual_l: +$('#fu-actual').value, maf_l: +$('#fu-maf').value, price_vnd: +$('#fu-price').value,
+          amount_vnd: +$('#fu-amount').value, maf_l: +$('#fu-maf').value, price_vnd: +$('#fu-price').value,
           apply_factor: $('#fu-apply').checked
         })
       });
-      toast(`Đã lưu đối soát xăng (k = ${res.fuel_factor_k.toFixed(2)}).`);
+      $('#fu-amount').value = '';
+      toast(`Đã lưu hóa đơn (${res.actual_l.toFixed(2)} L · k = ${res.fuel_factor_k.toFixed(2)}).`);
+      refresh();
+    } catch (err) { toast(esc(err.message), true); }
+  });
+
+  // Toll CSV / Excel preview & import
+  $('#btn-toll-preview').addEventListener('click', async () => {
+    const file = $('#toll-import-file').files[0];
+    if (!file) { toast('Hãy chọn file .csv hoặc .xlsx trước.', true); return; }
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await api('/api/expenses/toll/preview', { method: 'POST', body: fd });
+      tollPreviewRows = (res.rows || []).filter((r) => r.status === 'new');
+      $('#toll-import-summary').hidden = false;
+      $('#toll-import-summary').textContent = `Tìm thấy ${res.new_count} dòng mới · ${res.duplicate_count} trùng (bỏ qua) · ${res.error_count} lỗi.`;
+      $('#toll-preview-wrap').hidden = false;
+      $('#toll-preview-tbody').innerHTML = (res.rows || []).map((r) => {
+        const pill = r.status === 'new' ? '<span class="gfx-pill gfx-pill-accent">Mới</span>'
+          : r.status === 'duplicate' ? '<span class="gfx-pill">Trùng</span>'
+          : `<span class="gfx-pill gfx-pill-danger">${esc(r.error)}</span>`;
+        return `<tr><th scope="row">${r.row}</th><td data-label="Ngày giờ">${esc(r.date_display)}</td><td data-label="Trạm">${esc(r.title)}</td><td data-label="Số tiền" class="text-right">${fmt(r.amount_vnd)} đ</td><td data-label="Trạng thái">${pill}</td></tr>`;
+      }).join('');
+      $('#btn-toll-commit').hidden = tollPreviewRows.length === 0;
+      $('#btn-toll-commit').textContent = `Nhập ${tollPreviewRows.length} dòng hợp lệ`;
+    } catch (err) { toast(esc(err.message), true); }
+  });
+  $('#btn-toll-commit').addEventListener('click', async () => {
+    if (!tollPreviewRows.length) return;
+    try {
+      const res = await api('/api/expenses/toll/import', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rows: tollPreviewRows })
+      });
+      tollPreviewRows = [];
+      $('#btn-toll-commit').hidden = true;
+      $('#toll-preview-wrap').hidden = true;
+      $('#toll-import-file').value = '';
+      $('#toll-import-summary').hidden = true;
+      toast(`Đã nhập <strong>${res.inserted}</strong> khoản phí đường bộ (bỏ qua ${res.skipped} trùng).`);
       refresh();
     } catch (err) { toast(esc(err.message), true); }
   });
@@ -518,8 +1216,61 @@
     } catch (err) {
       $('#ota-upload-err').textContent = err.message;
       $('#ota-upload-err').hidden = false;
+    } finally { $('#btn-submit-ota').disabled = false; }
+  });
+
+  // Quick Add Fuel (from left sidebar or mobile topbar)
+  $('#btn-quick-fuel').addEventListener('click', openQuickFuelDialog);
+  $('#btn-quick-fuel-mobile').addEventListener('click', openQuickFuelDialog);
+  $$('[data-qf-preset]').forEach((b) => b.addEventListener('click', () => {
+    $('#qf-amount').value = b.dataset.qfPreset;
+    updateQuickFuelPreview();
+  }));
+  $('#qf-amount').addEventListener('input', updateQuickFuelPreview);
+  $('#qf-price').addEventListener('input', updateQuickFuelPreview);
+  $('#qf-maf').addEventListener('input', updateQuickFuelPreview);
+  $('#btn-qf-autofill-maf').addEventListener('click', () => {
+    const sumL = computeBrvdFuelSinceLast();
+    if (sumL <= 0) { toast('Chưa có chuyến đi mới có dữ liệu xăng BRVD.', true); return; }
+    $('#qf-maf').value = sumL.toFixed(2);
+    updateQuickFuelPreview();
+    toast(`Đã điền tổng <strong>${sumL.toFixed(2)} L</strong> từ các chuyến đi BRVD.`);
+  });
+  $('#quick-fuel-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const amount = parseFloat($('#qf-amount').value);
+    const price = parseInt($('#qf-price').value, 10);
+    const odoKm = Math.max(0, parseFloat($('#qf-odo').value) || 0);
+    const distKm = Math.max(0, parseFloat($('#qf-km').value) || 0);
+    const mafL = Math.max(0, parseFloat($('#qf-maf').value) || 0);
+    if (!(amount > 0) || !(price > 0)) {
+      $('#qf-err').textContent = 'Vui lòng nhập số tiền và đơn giá hợp lệ.';
+      $('#qf-err').hidden = false;
+      return;
+    }
+    $('#qf-err').hidden = true;
+    $('#btn-qf-submit').disabled = true;
+    try {
+      const applyK = $('#qf-apply').checked && mafL > 0;
+      const res = await api('/api/fuel/fillups', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          date: $('#qf-date').value || isoDate(new Date()),
+          odo_km: odoKm, distance_km: distKm, maf_l: mafL,
+          amount_vnd: amount, price_vnd: price,
+          note: $('#qf-note').value.trim(),
+          apply_factor: applyK
+        })
+      });
+      $('#dialog-quick-fuel').close();
+      const kMsg = applyK ? ` · k = ${res.fuel_factor_k.toFixed(2)}` : '';
+      toast(`Đã lưu hóa đơn xăng <strong>${fmt(amount)} đ</strong> (${res.actual_l.toFixed(2)} L${kMsg}).`);
+      refresh();
+    } catch (err) {
+      $('#qf-err').textContent = err.message;
+      $('#qf-err').hidden = false;
     } finally {
-      $('#btn-submit-ota').disabled = false;
+      $('#btn-qf-submit').disabled = false;
     }
   });
 

@@ -18,6 +18,17 @@ enum class State : std::uint8_t {
     Error
 };
 
+struct VehicleSnapshot {
+    float coolant_c{};
+    float voltage_v{};
+    float load_pct{};
+    float iat_c{};
+    float map_kpa{};
+    float baro_kpa{};
+    float throttle_pct{};
+    std::uint8_t valid_mask{}; // bit 0..6 matching fields above
+};
+
 struct Status {
     State state{State::Idle};
     bool ota_available{false};
@@ -45,6 +56,9 @@ void notify_data_ready();
 
 // User-initiated OTA trigger from Settings (used when server ota_mode == "confirm").
 void trigger_ota();
+
+// Updates the cached last-valid My Vehicle ECU snapshot included in the next /api/v1/ingest payload (no VIN).
+void set_vehicle_snapshot(const VehicleSnapshot& snapshot);
 
 // Current thread-safe snapshot for Settings UI.
 Status status();

@@ -20,6 +20,7 @@ DEFAULT_SETTINGS = {
     "last_device_slot": "",
     "last_device_ip": "",
     "last_sync_source": "",
+    "last_vehicle_snapshot": "",
 }
 
 
@@ -134,8 +135,64 @@ class Database:
                     detail TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS vehicle_expenses (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    category TEXT NOT NULL,
+                    date TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    amount_vnd INTEGER NOT NULL,
+                    odo_km REAL,
+                    next_due_date TEXT NOT NULL DEFAULT '',
+                    note TEXT NOT NULL DEFAULT '',
+                    attachment_name TEXT NOT NULL DEFAULT '',
+                    attachment_path TEXT NOT NULL DEFAULT '',
+                    attachment_mime TEXT NOT NULL DEFAULT '',
+                    attachment_size INTEGER NOT NULL DEFAULT 0,
+                    dedup_key TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS expense_attachments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    expense_id INTEGER NOT NULL,
+                    filename TEXT NOT NULL,
+                    stored_path TEXT NOT NULL,
+                    mime TEXT NOT NULL,
+                    size_bytes INTEGER NOT NULL,
+                    uploaded_at TEXT NOT NULL,
+                    FOREIGN KEY (expense_id) REFERENCES vehicle_expenses(id) ON DELETE CASCADE
+                );
                 """
             )
+            # Non-destructive column upgrades for existing brvd.db created before attachments/import
+            existing_cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(vehicle_expenses)").fetchall()
+            }
+            for col_name, col_def in (
+                ("attachment_name", "TEXT NOT NULL DEFAULT ''"),
+                ("attachment_path", "TEXT NOT NULL DEFAULT ''"),
+                ("attachment_mime", "TEXT NOT NULL DEFAULT ''"),
+                ("attachment_size", "INTEGER NOT NULL DEFAULT 0"),
+                ("dedup_key", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if col_name not in existing_cols:
+                    conn.execute(f"ALTER TABLE vehicle_expenses ADD COLUMN {col_name} {col_def}")
+            # Migrate any legacy single-file attachment into expense_attachments (idempotent)
+            legacy_rows = conn.execute(
+                "SELECT id, attachment_name, attachment_path, attachment_mime, attachment_size, created_at "
+                "FROM vehicle_expenses WHERE attachment_path != ''"
+            ).fetchall()
+            for lr in legacy_rows:
+                has_any = conn.execute(
+                    "SELECT 1 FROM expense_attachments WHERE expense_id = ? LIMIT 1", (lr["id"],)
+                ).fetchone()
+                if not has_any:
+                    conn.execute(
+                        "INSERT INTO expense_attachments (expense_id, filename, stored_path, mime, size_bytes, uploaded_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (lr["id"], lr["attachment_name"] or "file", lr["attachment_path"], lr["attachment_mime"] or "application/octet-stream", int(lr["attachment_size"] or 0), lr["created_at"]),
+                    )
             now = utc_now_iso()
             for key, value in DEFAULT_SETTINGS.items():
                 conn.execute(
@@ -362,6 +419,180 @@ class Database:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def add_expense(
+        self,
+        category: str,
+        date: str,
+        title: str,
+        amount_vnd: int,
+        odo_km: Optional[float] = None,
+        next_due_date: str = "",
+        note: str = "",
+        attachment_name: str = "",
+        attachment_path: str = "",
+        attachment_mime: str = "",
+        attachment_size: int = 0,
+        dedup_key: str = "",
+    ) -> int:
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO vehicle_expenses (
+                    category, date, title, amount_vnd, odo_km, next_due_date, note,
+                    attachment_name, attachment_path, attachment_mime, attachment_size,
+                    dedup_key, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    category.strip(),
+                    date.strip()[:20],
+                    title.strip()[:120],
+                    int(amount_vnd),
+                    odo_km,
+                    next_due_date.strip()[:20],
+                    note.strip()[:240],
+                    attachment_name.strip()[:160],
+                    attachment_path.strip()[:120],
+                    attachment_mime.strip()[:80],
+                    int(attachment_size),
+                    dedup_key.strip()[:48],
+                    utc_now_iso(),
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def get_expense(self, expense_id: int) -> Optional[dict[str, Any]]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM vehicle_expenses WHERE id = ?", (expense_id,)).fetchone()
+        return dict(row) if row else None
+
+    def set_expense_attachment(
+        self,
+        expense_id: int,
+        name: str,
+        path: str,
+        mime: str,
+        size: int,
+    ) -> Optional[str]:
+        with self.connect() as conn:
+            old = conn.execute("SELECT attachment_path FROM vehicle_expenses WHERE id = ?", (expense_id,)).fetchone()
+            if not old:
+                return None
+            conn.execute(
+                """
+                UPDATE vehicle_expenses
+                SET attachment_name = ?, attachment_path = ?, attachment_mime = ?, attachment_size = ?
+                WHERE id = ?
+                """,
+                (name.strip()[:160], path.strip()[:120], mime.strip()[:80], int(size), expense_id),
+            )
+            return str(old["attachment_path"] or "")
+
+    def expense_dedup_exists(self, dedup_key: str) -> bool:
+        if not dedup_key:
+            return False
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM vehicle_expenses WHERE dedup_key = ? LIMIT 1", (dedup_key,)
+            ).fetchone()
+        return row is not None
+
+    def add_expense_attachment(
+        self,
+        expense_id: int,
+        filename: str,
+        stored_path: str,
+        mime: str,
+        size_bytes: int,
+    ) -> int:
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO expense_attachments (expense_id, filename, stored_path, mime, size_bytes, uploaded_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (expense_id, filename.strip()[:160], stored_path.strip()[:120], mime.strip()[:80], int(size_bytes), utc_now_iso()),
+            )
+            return int(cur.lastrowid)
+
+    def count_expense_attachments(self, expense_id: int) -> int:
+        with self.connect() as conn:
+            row = conn.execute("SELECT COUNT(*) FROM expense_attachments WHERE expense_id = ?", (expense_id,)).fetchone()
+        return int(row[0]) if row else 0
+
+    def list_expense_attachments(self, expense_id: int) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT id, expense_id, filename, mime, size_bytes, uploaded_at "
+                "FROM expense_attachments WHERE expense_id = ? ORDER BY id ASC",
+                (expense_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_attachment(self, att_id: int) -> Optional[dict[str, Any]]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM expense_attachments WHERE id = ?", (att_id,)).fetchone()
+        return dict(row) if row else None
+
+    def delete_attachment(self, att_id: int) -> tuple[bool, str]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT stored_path FROM expense_attachments WHERE id = ?", (att_id,)).fetchone()
+            if not row:
+                return False, ""
+            conn.execute("DELETE FROM expense_attachments WHERE id = ?", (att_id,))
+            return True, str(row["stored_path"] or "")
+
+    def list_expenses(self, category: Optional[str] = None, limit: int = 200) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            if category:
+                rows = conn.execute(
+                    "SELECT id, category, date, title, amount_vnd, odo_km, next_due_date, note, "
+                    "attachment_name, attachment_mime, attachment_size, created_at "
+                    "FROM vehicle_expenses WHERE category = ? ORDER BY date DESC, id DESC LIMIT ?",
+                    (category, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id, category, date, title, amount_vnd, odo_km, next_due_date, note, "
+                    "attachment_name, attachment_mime, attachment_size, created_at "
+                    "FROM vehicle_expenses ORDER BY date DESC, id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            out = [dict(r) for r in rows]
+            if out:
+                ids = [r["id"] for r in out]
+                placeholders = ",".join("?" for _ in ids)
+                att_rows = conn.execute(
+                    f"SELECT id, expense_id, filename, mime, size_bytes, uploaded_at "
+                    f"FROM expense_attachments WHERE expense_id IN ({placeholders}) ORDER BY id ASC",
+                    ids,
+                ).fetchall()
+                by_exp: dict[int, list[dict[str, Any]]] = {}
+                for ar in att_rows:
+                    by_exp.setdefault(ar["expense_id"], []).append(dict(ar))
+                for r in out:
+                    r["attachments"] = by_exp.get(r["id"], [])
+            return out
+
+    def delete_expense(self, expense_id: int) -> tuple[bool, list[str]]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT attachment_path FROM vehicle_expenses WHERE id = ?", (expense_id,)).fetchone()
+            if not row:
+                return False, []
+            paths: list[str] = []
+            if row["attachment_path"]:
+                paths.append(str(row["attachment_path"]))
+            for ar in conn.execute("SELECT stored_path FROM expense_attachments WHERE expense_id = ?", (expense_id,)).fetchall():
+                if ar["stored_path"] and str(ar["stored_path"]) not in paths:
+                    paths.append(str(ar["stored_path"]))
+            conn.execute("DELETE FROM vehicle_expenses WHERE id = ?", (expense_id,))
+            return True, paths
+
+    def delete_fillup(self, fillup_id: int) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM fuel_fillups WHERE id = ?", (fillup_id,))
+            return cur.rowcount > 0
+
     def db_size_bytes(self) -> int:
         return self.db_path.stat().st_size if self.db_path.exists() else 0
 
@@ -371,6 +602,7 @@ class Database:
                 "trips": int(conn.execute("SELECT COUNT(*) FROM trips").fetchone()[0]),
                 "health": int(conn.execute("SELECT COUNT(*) FROM health_snapshots").fetchone()[0]),
                 "fillups": int(conn.execute("SELECT COUNT(*) FROM fuel_fillups").fetchone()[0]),
+                "expenses": int(conn.execute("SELECT COUNT(*) FROM vehicle_expenses").fetchone()[0]),
                 "logs": int(conn.execute("SELECT COUNT(*) FROM raw_logs").fetchone()[0]),
                 "releases": int(conn.execute("SELECT COUNT(*) FROM ota_releases").fetchone()[0]),
             }

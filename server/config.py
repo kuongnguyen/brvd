@@ -10,12 +10,14 @@ DATA_DIR = Path(os.environ.get("BRVD_DATA_DIR", str(BASE_DIR / "data"))).resolve
 DB_PATH = Path(os.environ.get("BRVD_DB_PATH", str(DATA_DIR / "brvd.db"))).resolve()
 FIRMWARE_DIR = DATA_DIR / "firmware"
 LOGS_DIR = DATA_DIR / "logs"
+ATTACHMENTS_DIR = DATA_DIR / "attachments"
 
 HOST = os.environ.get("BRVD_HOST", "0.0.0.0")
 PORT = int(os.environ.get("BRVD_PORT", "2205"))
 
-MAX_FIRMWARE_BYTES = 3 * 1024 * 1024  # Option A dual-bank slot size: 3 MB (ota_0 / ota_1)
-MAX_LOG_BYTES = 1024 * 1024           # 1 MB cap per uploaded Vgate session log
+MAX_FIRMWARE_BYTES = 3 * 1024 * 1024   # Option A dual-bank slot size: 3 MB (ota_0 / ota_1)
+MAX_LOG_BYTES = 1024 * 1024            # 1 MB cap per uploaded Vgate session log
+MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 10 MB cap per receipt/invoice/policy file
 SESSION_COOKIE_NAME = "brvd_session"
 SESSION_MAX_AGE_SECONDS = 30 * 24 * 3600
 
@@ -24,6 +26,7 @@ def ensure_dirs() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     FIRMWARE_DIR.mkdir(parents=True, exist_ok=True)
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    ATTACHMENTS_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def _read_or_create_secret(filename: str, env_name: str, generator) -> str:

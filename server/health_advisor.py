@@ -46,7 +46,7 @@ def evaluate_health(latest: Optional[dict[str, Any]]) -> dict[str, Any]:
             "tone": "muted",
             "badge": "Chưa có dữ liệu",
             "title": "Chưa nhận bản chụp sức khỏe H1",
-            "summary": "BRVD sẽ tự chốt 1 dòng H1 vào /logs/health.csv mỗi khi kết thúc chuyến đi LIVE hoặc khi bấm SAVE LOG trên màn hình Health.",
+            "summary": "BRVD sẽ tự chốt dòng H1 vào /logs/health.csv ở checkpoint 5 phút, khi bấm SAVE LOG ở Settings hoặc khi kết thúc chuyến đi LIVE.",
             "advice": ["Kết nối xe với Vgate iCar Pro và hoàn thành một chuyến đi >= 0.2 km hoặc >= 60 s."],
             "mil": "--",
             "dtc_codes": [],
