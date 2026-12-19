@@ -550,9 +550,33 @@ bool health_log_append(const char* header, const char* data, unsigned length) {
     return ok && closed;
 }
 
+int health_log_load(void (*callback)(void*, const char*), void* context) {
+    if (!callback) return -1;
+    FileLock lock;
+    if (!lock.ok()) return -1;
+    FILE* file = std::fopen(kHealthLogPath, "r");
+    if (!file) return 0;
+    char line[256];
+    int lines = 0;
+    while (std::fgets(line, sizeof line, file)) {
+        std::size_t n = std::strlen(line);
+        if (n == sizeof line - 1 && line[n - 1] != '\n') {
+            int ch;
+            while ((ch = std::fgetc(file)) != EOF && ch != '\n') {}
+            continue;
+        }
+        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
+        if (n < 3 || std::strncmp(line, "H1,", 3) != 0) continue;
+        callback(context, line);
+        ++lines;
+    }
+    std::fclose(file);
+    return lines;
+}
+
 const char* state_label() {
     switch (g_state.load()) {
-    case StorageState::Recording: return "Internal 4MB";
+    case StorageState::Recording: return "Internal 6MB";
     case StorageState::UsbMounted: return "USB PC Mode";
     default: return "Not connected";
     }

@@ -27,6 +27,10 @@ public:
     void on_storage_save(void (*callback)(void*), void* context) noexcept {
         storage_save_cb_ = callback; storage_save_ctx_ = context;
     }
+    void set_ota_status(const char* text, Tone tone, bool show_update_button);
+    void on_ota_update(void (*callback)(void*), void* context) noexcept {
+        ota_cb_ = callback; ota_ctx_ = context;
+    }
     void set_time_text(const char* value);
     void set_wifi_status(const char* value, bool connected = false);
     // Display backlight brightness (10..100 %, step 10 %). set_brightness() is for boot-time load and never notifies.
@@ -130,6 +134,7 @@ private:
     static void health_event(lv_event_t* event);
     static void health_save_event(lv_event_t* event);
     static void storage_save_event(lv_event_t* event);
+    static void ota_event(lv_event_t* event);
     void journey_action(int action);
     void health_action(int action);
 
@@ -220,6 +225,11 @@ private:
     void (*storage_save_cb_)(void*){nullptr};
     void* storage_save_ctx_{nullptr};
     lv_obj_t* time_value_{nullptr};
+    lv_obj_t* ota_value_{nullptr};
+    lv_obj_t* ota_button_{nullptr};
+    Tone ota_tone_{Tone::Muted};
+    void (*ota_cb_)(void*){nullptr};
+    void* ota_ctx_{nullptr};
     lv_obj_t* backing_{nullptr};
     lv_point_t swipe_start_{};
     bool swipe_active_{false};

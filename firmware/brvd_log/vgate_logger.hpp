@@ -44,4 +44,7 @@ bool journeys_rewrite(const char* data, unsigned length);
 // Fails safely (returns false) when storage is unavailable or claimed by a PC over USB Mass Storage. VIN is never written.
 bool health_log_append(const char* header, const char* data, unsigned length);
 
+// Calls `callback` for every H1 data line (skips CSV header and blank lines). Returns line count, or -1 when unavailable.
+int health_log_load(void (*callback)(void* context, const char* line), void* context);
+
 } // namespace brvd::log

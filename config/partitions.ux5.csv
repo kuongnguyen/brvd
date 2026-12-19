@@ -1,5 +1,8 @@
-# Name,    Type, SubType, Offset,   Size,   Flags
-nvs,       data, nvs,     0x9000,   0x6000,
-phy_init,  data, phy,     0xf000,   0x1000,
-factory,   app,  factory, 0x10000,  2M,
-brvd_log,  data, fat,     0x210000, 4M,
+# Name,    Type, SubType, Offset,    Size,   Flags
+# Option A 16 MB Dual-Bank OTA layout (nvs/phy offsets preserved; ~3.88 MB unallocated headroom).
+nvs,       data, nvs,     0x9000,    0x6000,
+phy_init,  data, phy,     0xf000,    0x1000,
+ota_0,     app,  ota_0,   0x10000,   3M,
+ota_1,     app,  ota_1,   0x310000,  3M,
+otadata,   data, ota,     0x610000,  0x2000,
+brvd_log,  data, fat,     0x620000,  6M,

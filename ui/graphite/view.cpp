@@ -575,9 +575,13 @@ void View::build_settings(lv_obj_t* p) {
             storage_value_ = text(p, pg, right_values[i], &brvd_bold_14, &st_txt_, 502, y + 12, 166, 18, LV_TEXT_ALIGN_RIGHT);
             storage_save_button_ = button(p, 676, y + 4, 94, 34, "SAVE LOG", &brvd_bold_14);
             lv_obj_add_event_cb(storage_save_button_, storage_save_event, LV_EVENT_CLICKED, this);
-        } else if (i >= 4) {
-            auto* val = text(p, pg, right_values[i], &brvd_bold_16, &st_txt_, 570, y + 10, 200, 20, LV_TEXT_ALIGN_RIGHT);
-            if (i == 4) time_value_ = val;
+        } else if (i == 5) {
+            ota_value_ = text(p, pg, right_values[i], &brvd_bold_14, &st_muted_, 502, y + 12, 166, 18, LV_TEXT_ALIGN_RIGHT);
+            ota_button_ = button(p, 676, y + 4, 94, 34, "UPDATE", &brvd_bold_14);
+            lv_obj_add_flag(ota_button_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_event_cb(ota_button_, ota_event, LV_EVENT_CLICKED, this);
+        } else if (i == 4) {
+            time_value_ = text(p, pg, right_values[i], &brvd_bold_16, &st_txt_, 570, y + 10, 200, 20, LV_TEXT_ALIGN_RIGHT);
         }
     }
     for (int i = 0; i < 2; ++i) {
@@ -799,6 +803,8 @@ void View::apply_palette() {
     if (health_save_status_) tone(health_save_status_, health_save_tone_, true);
     if (storage_save_button_) lv_obj_set_style_text_color(lv_obj_get_child(storage_save_button_, 0), color(c.accent), 0);
     if (storage_value_) tone(storage_value_, storage_tone_, true);
+    if (ota_button_) lv_obj_set_style_text_color(lv_obj_get_child(ota_button_, 0), color(c.accent), 0);
+    if (ota_value_) tone(ota_value_, ota_tone_, true);
     for (auto* b : brightness_buttons_)
         if (b) lv_obj_set_style_text_color(lv_obj_get_child(b, 0), color(c.accent), 0);
     for (auto* b : sleep_buttons_)
@@ -863,6 +869,21 @@ void View::set_storage_text(const char* value, Tone t) {
         set_text(storage_value_, value);
         tone(storage_value_, storage_tone_, true);
     }
+}
+void View::set_ota_status(const char* value, Tone t, bool show_update_button) {
+    ota_tone_ = t;
+    if (ota_value_ && value) {
+        set_text(ota_value_, value);
+        tone(ota_value_, ota_tone_, true);
+    }
+    if (ota_button_) {
+        if (show_update_button) lv_obj_remove_flag(ota_button_, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(ota_button_, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+void View::ota_event(lv_event_t* event) {
+    auto* view = static_cast<View*>(lv_event_get_user_data(event));
+    if (view && view->ota_cb_) view->ota_cb_(view->ota_ctx_);
 }
 void View::set_time_text(const char* value) {
     if (!time_value_ || !value) return;
