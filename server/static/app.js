@@ -10,6 +10,12 @@
   let costFilter = { range: 'all', from: '', to: '', q: '' };
   let tollPreviewRows = [];
   let selectedTripId = null;
+  let selectedTripDate = '';
+  let selectedTripMonth = '';
+  let tripCalMode = 'day'; // 'day' | 'month'
+  let tripCalYear = new Date().getFullYear();
+  let tripCalMonth = new Date().getMonth();
+  let tripCalInitialized = false;
   let activeAttExpenseId = null;
   let tokenRevealed = false;
   let currentLogText = '';
@@ -296,16 +302,225 @@
     }));
   }
 
+  function tripLocalDateKey(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (!Number.isNaN(d.getTime())) return isoDate(d);
+    const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(iso));
+    return m ? m[1] : '';
+  }
+
+  function renderTripCalendar(filteredByType) {
+    const gridEl = $('#trip-cal-grid');
+    if (!gridEl) return;
+
+    if (!tripCalInitialized && data.trips.length) {
+      const latestKey = tripLocalDateKey(data.trips[0].recorded_at);
+      if (latestKey) {
+        const parts = latestKey.split('-').map(Number);
+        tripCalYear = parts[0];
+        tripCalMonth = parts[1] - 1;
+        tripCalInitialized = true;
+      }
+    }
+
+    $$('[data-cal-mode]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.calMode === tripCalMode)));
+
+    const p = (n) => String(n).padStart(2, '0');
+    const heatLevel = (km, maxKm) => {
+      if (!(km > 0) || !(maxKm > 0)) return 0;
+      const r = km / maxKm;
+      if (r <= 0.25) return 1;
+      if (r <= 0.5) return 2;
+      if (r <= 0.75) return 3;
+      return 4;
+    };
+
+    const weekdaysEl = $('#trip-cal-weekdays');
+    const infoEl = $('#trip-cal-filter-info');
+    const minLegendEl = $('#trip-heat-min');
+    const maxLegendEl = $('#trip-heat-max');
+    const now = new Date();
+
+    if (tripCalMode === 'month') {
+      if (weekdaysEl) weekdaysEl.hidden = true;
+      gridEl.classList.add('is-month');
+      const yearPrefix = `${tripCalYear}-`;
+      $('#trip-cal-month').textContent = `${tripCalYear}`;
+
+      const monthly = new Map();
+      let yearTrips = 0;
+      let yearKm = 0;
+      let maxKm = 0;
+      filteredByType.forEach((t) => {
+        const key = tripLocalDateKey(t.recorded_at);
+        if (!key || !key.startsWith(yearPrefix)) return;
+        const mKey = key.slice(0, 7);
+        const km = t.distance_m / 1000;
+        const cur = monthly.get(mKey) || { count: 0, km: 0 };
+        cur.count += 1;
+        cur.km += km;
+        monthly.set(mKey, cur);
+        yearTrips += 1;
+        yearKm += km;
+        if (cur.km > maxKm) maxKm = cur.km;
+      });
+
+      const activeMonths = monthly.size;
+      $('#trip-cal-summary').textContent = activeMonths
+        ? `${activeMonths} tháng có chuyến · ${yearTrips} chuyến · ${fmt(yearKm, 1)} km`
+        : `Không có chuyến đi trong năm ${tripCalYear}`;
+      if (minLegendEl) minLegendEl.textContent = '0 km';
+      if (maxLegendEl) maxLegendEl.textContent = maxKm > 0 ? `${fmt(maxKm, maxKm >= 100 ? 0 : 1)} km/tháng` : 'km/tháng';
+
+      const curMonthKey = `${now.getFullYear()}-${p(now.getMonth() + 1)}`;
+      const cells = [];
+      for (let m = 1; m <= 12; m += 1) {
+        const mKey = `${tripCalYear}-${p(m)}`;
+        const stat = monthly.get(mKey);
+        const lvl = stat ? heatLevel(stat.km, maxKm) : 0;
+        const isSelected = selectedTripMonth === mKey;
+        const isCurrent = mKey === curMonthKey;
+        const label = stat
+          ? `Tháng ${m}/${tripCalYear}: ${stat.count} chuyến, ${fmt(stat.km, 1)} km`
+          : `Tháng ${m}/${tripCalYear}: không có chuyến đi`;
+        const valHtml = stat
+          ? `<span class="trip-cal-val">${fmt(stat.km, stat.km >= 100 ? 0 : 1)} km</span><span class="trip-cal-sub">${stat.count} chuyến</span>`
+          : `<span class="trip-cal-sub">--</span>`;
+        cells.push(`<button type="button" role="gridcell" class="trip-cal-cell is-month-cell trip-heat-${lvl}${isCurrent ? ' is-today' : ''}" data-cal-month="${mKey}" aria-pressed="${isSelected}" aria-label="${esc(label)}" title="${esc(label)}"><span class="trip-cal-day">T${m}</span>${valHtml}</button>`);
+      }
+      gridEl.innerHTML = cells.join('');
+
+      $$('[data-cal-month]').forEach((btn) => btn.addEventListener('click', () => {
+        const clicked = btn.dataset.calMonth;
+        selectedTripDate = '';
+        selectedTripMonth = selectedTripMonth === clicked ? '' : clicked;
+        renderJourneys();
+      }));
+
+      if (selectedTripMonth) {
+        const [sy, sm] = selectedTripMonth.split('-');
+        const selStat = monthly.get(selectedTripMonth);
+        const countTxt = selStat ? ` (${selStat.count} chuyến · ${fmt(selStat.km, 1)} km)` : ' (0 chuyến)';
+        infoEl.innerHTML = `<span>Lọc: <strong>T${Number(sm)}/${sy}</strong>${esc(countTxt)}</span><button type="button" id="btn-cal-clear" class="gfx-btn" style="padding:2px 8px;">Bỏ lọc</button>`;
+        $('#btn-cal-clear')?.addEventListener('click', () => {
+          selectedTripMonth = '';
+          renderJourneys();
+        });
+      } else {
+        infoEl.textContent = 'Màu theo quãng đường tháng · Chạm để lọc';
+      }
+      return;
+    }
+
+    // Day mode (default)
+    if (weekdaysEl) weekdaysEl.hidden = false;
+    gridEl.classList.remove('is-month');
+    const monthPrefix = `${tripCalYear}-${p(tripCalMonth + 1)}-`;
+    $('#trip-cal-month').textContent = `T${p(tripCalMonth + 1)}/${tripCalYear}`;
+
+    const daily = new Map();
+    let monthTrips = 0;
+    let monthKm = 0;
+    let maxKm = 0;
+    filteredByType.forEach((t) => {
+      const key = tripLocalDateKey(t.recorded_at);
+      if (!key || !key.startsWith(monthPrefix)) return;
+      const km = t.distance_m / 1000;
+      const cur = daily.get(key) || { count: 0, km: 0 };
+      cur.count += 1;
+      cur.km += km;
+      daily.set(key, cur);
+      monthTrips += 1;
+      monthKm += km;
+      if (cur.km > maxKm) maxKm = cur.km;
+    });
+
+    const activeDays = daily.size;
+    $('#trip-cal-summary').textContent = activeDays
+      ? `${activeDays} ngày chạy · ${monthTrips} chuyến · ${fmt(monthKm, 1)} km`
+      : 'Không có chuyến đi trong tháng này';
+    if (minLegendEl) minLegendEl.textContent = '0 km';
+    if (maxLegendEl) maxLegendEl.textContent = maxKm > 0 ? `${fmt(maxKm, maxKm >= 100 ? 0 : 1)} km/ngày` : 'km/ngày';
+
+    const firstDay = new Date(tripCalYear, tripCalMonth, 1);
+    const daysInMonth = new Date(tripCalYear, tripCalMonth + 1, 0).getDate();
+    const startOffset = (firstDay.getDay() + 6) % 7; // Monday = 0
+    const todayKey = isoDate(now);
+
+    const cells = [];
+    for (let i = 0; i < startOffset; i += 1) {
+      cells.push('<span class="trip-cal-empty" aria-hidden="true"></span>');
+    }
+    for (let day = 1; day <= daysInMonth; day += 1) {
+      const key = `${monthPrefix}${p(day)}`;
+      const stat = daily.get(key);
+      const lvl = stat ? heatLevel(stat.km, maxKm) : 0;
+      const isSelected = selectedTripDate === key;
+      const isToday = todayKey === key;
+      const label = stat
+        ? `${fmtDateVN(key)}: ${stat.count} chuyến, ${fmt(stat.km, 1)} km`
+        : `${fmtDateVN(key)}: không có chuyến đi`;
+      const valHtml = stat
+        ? `<span class="trip-cal-val">${fmt(stat.km, stat.km >= 10 ? 0 : 1)}</span><span class="trip-cal-dot" aria-hidden="true"></span>`
+        : '';
+      cells.push(`<button type="button" role="gridcell" class="trip-cal-cell trip-heat-${lvl}${isToday ? ' is-today' : ''}" data-cal-date="${key}" aria-pressed="${isSelected}" aria-label="${esc(label)}" title="${esc(label)}"><span class="trip-cal-day">${day}</span>${valHtml}</button>`);
+    }
+    gridEl.innerHTML = cells.join('');
+
+    $$('[data-cal-date]').forEach((btn) => btn.addEventListener('click', () => {
+      const clicked = btn.dataset.calDate;
+      selectedTripMonth = '';
+      selectedTripDate = selectedTripDate === clicked ? '' : clicked;
+      renderJourneys();
+    }));
+
+    if (selectedTripDate) {
+      const selStat = daily.get(selectedTripDate);
+      const countTxt = selStat ? ` (${selStat.count} chuyến · ${fmt(selStat.km, 1)} km)` : ' (0 chuyến)';
+      infoEl.innerHTML = `<span>Lọc: <strong>${esc(fmtDateVN(selectedTripDate))}</strong>${esc(countTxt)}</span><button type="button" id="btn-cal-clear" class="gfx-btn" style="padding:2px 8px;">Bỏ lọc</button>`;
+      $('#btn-cal-clear')?.addEventListener('click', () => {
+        selectedTripDate = '';
+        renderJourneys();
+      });
+    } else {
+      infoEl.textContent = 'Màu theo quãng đường ngày · Chạm để lọc';
+    }
+  }
+
   function renderJourneys() {
     $$('[data-filter]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.filter === activeFilter)));
-    const list = data.trips.filter((t) => {
+    const filteredByType = data.trips.filter((t) => {
       const m = tripMetrics(t);
       if (activeFilter === 'city') return m.type === 'city';
       if (activeFilter === 'highway') return m.type === 'highway';
       if (activeFilter === 'eco') return m.eco;
       return true;
     });
+
+    renderTripCalendar(filteredByType);
+
+    const list = selectedTripDate
+      ? filteredByType.filter((t) => tripLocalDateKey(t.recorded_at) === selectedTripDate)
+      : selectedTripMonth
+        ? filteredByType.filter((t) => tripLocalDateKey(t.recorded_at).startsWith(`${selectedTripMonth}-`))
+        : filteredByType;
     if (!list.some((t) => t.id === selectedTripId)) selectedTripId = list[0]?.id ?? null;
+
+    const metaEl = $('#trip-list-meta');
+    if (metaEl) {
+      if (selectedTripDate) metaEl.textContent = `${fmtDateVN(selectedTripDate)} · ${list.length} chuyến`;
+      else if (selectedTripMonth) {
+        const [sy, sm] = selectedTripMonth.split('-');
+        metaEl.textContent = `T${Number(sm)}/${sy} · ${list.length} chuyến`;
+      } else metaEl.textContent = `${list.length} chuyến`;
+    }
+
+    const emptyMsg = selectedTripDate
+      ? `Không có chuyến đi vào ngày ${esc(fmtDateVN(selectedTripDate))}.`
+      : selectedTripMonth
+        ? `Không có chuyến đi trong tháng ${Number(selectedTripMonth.split('-')[1])}/${selectedTripMonth.split('-')[0]}.`
+        : 'Chưa có chuyến đi nào khớp bộ lọc.';
 
     $('#trip-list').innerHTML = list.length ? list.map((t) => {
       const m = tripMetrics(t);
@@ -319,7 +534,7 @@
           <div class="text-right gfx-num"><strong>${fmt(m.km, 1)} km</strong><br/><span class="text-xs gfx-muted">${m.l100 !== null ? fmt(m.l100, 1) + ' L/100' : '--'}</span></div>
         </div>
       </button>`;
-    }).join('') : '<div class="gfx-card text-xs gfx-muted">Chưa có chuyến đi nào khớp bộ lọc.</div>';
+    }).join('') : `<div class="gfx-card text-xs gfx-muted">${emptyMsg}</div>`;
 
     $$('[data-trip]').forEach((btn) => btn.addEventListener('click', () => {
       selectedTripId = Number(btn.dataset.trip);
@@ -901,6 +1116,39 @@
   });
 
   $$('[data-filter]').forEach((b) => b.addEventListener('click', () => { activeFilter = b.dataset.filter; renderJourneys(); }));
+  $$('[data-cal-mode]').forEach((b) => b.addEventListener('click', () => {
+    const next = b.dataset.calMode;
+    if (next === tripCalMode) return;
+    tripCalMode = next;
+    renderJourneys();
+  }));
+  $('#btn-cal-prev')?.addEventListener('click', () => {
+    tripCalInitialized = true;
+    if (tripCalMode === 'month') {
+      tripCalYear -= 1;
+    } else {
+      tripCalMonth -= 1;
+      if (tripCalMonth < 0) { tripCalMonth = 11; tripCalYear -= 1; }
+    }
+    renderJourneys();
+  });
+  $('#btn-cal-next')?.addEventListener('click', () => {
+    tripCalInitialized = true;
+    if (tripCalMode === 'month') {
+      tripCalYear += 1;
+    } else {
+      tripCalMonth += 1;
+      if (tripCalMonth > 11) { tripCalMonth = 0; tripCalYear += 1; }
+    }
+    renderJourneys();
+  });
+  $('#btn-cal-today')?.addEventListener('click', () => {
+    const now = new Date();
+    tripCalInitialized = true;
+    tripCalYear = now.getFullYear();
+    tripCalMonth = now.getMonth();
+    renderJourneys();
+  });
   $('#trip-edit-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     await api(`/api/trips/${selectedTripId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: $('#trip-name').value, note: $('#trip-note').value }) });

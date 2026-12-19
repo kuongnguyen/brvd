@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="dark" />
   <title>BRVD — Graphite Automotive Web Console</title>
-  <link rel="stylesheet" href="/static/styles.css?v=8" />
+  <link rel="stylesheet" href="/static/styles.css?v=10" />
 </head>
 <body>
   <a href="#main-content" class="skip-link">Chuyển tới nội dung chính</a>
@@ -370,8 +370,53 @@
                 <button type="button" data-filter="eco" aria-pressed="false" class="gfx-filter-btn">Lái êm</button>
               </div>
             </div>
+            <article id="trip-calendar-card" class="gfx-card stack-md" aria-label="Lịch và bản đồ nhiệt hành trình">
+              <div class="flex-between">
+                <div class="section-heading">
+                  <span class="icon-well" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></span>
+                  <div>
+                    <h3 class="section-title">Lịch &amp; Bản đồ nhiệt</h3>
+                    <p id="trip-cal-summary" class="text-xs gfx-muted gfx-num">Đang tải dữ liệu...</p>
+                  </div>
+                </div>
+                <div class="flex-row" style="gap:8px;">
+                  <div class="trip-cal-mode" role="group" aria-label="Chế độ bản đồ nhiệt quãng đường">
+                    <button type="button" data-cal-mode="day" aria-pressed="true" class="gfx-filter-btn">Theo ngày</button>
+                    <button type="button" data-cal-mode="month" aria-pressed="false" class="gfx-filter-btn">Theo tháng</button>
+                  </div>
+                  <div class="trip-cal-controls">
+                    <button type="button" id="btn-cal-prev" class="gfx-btn trip-cal-nav" aria-label="Kỳ trước">‹</button>
+                    <span id="trip-cal-month" class="trip-cal-month gfx-num">--/----</span>
+                    <button type="button" id="btn-cal-next" class="gfx-btn trip-cal-nav" aria-label="Kỳ sau">›</button>
+                    <button type="button" id="btn-cal-today" class="gfx-btn">Hôm nay</button>
+                  </div>
+                </div>
+              </div>
+              <div id="trip-cal-weekdays" class="trip-cal-weekdays" aria-hidden="true">
+                <span>T2</span><span>T3</span><span>T4</span><span>T5</span><span>T6</span><span>T7</span><span>CN</span>
+              </div>
+              <div id="trip-cal-grid" class="trip-cal-grid" role="grid" aria-label="Bản đồ nhiệt hành trình theo quãng đường"></div>
+              <div class="flex-between trip-cal-footer">
+                <div class="trip-heat-legend" aria-label="Thang màu quãng đường">
+                  <span id="trip-heat-min" class="text-xs gfx-muted gfx-num">0 km</span>
+                  <span class="trip-heat-swatch trip-heat-0" aria-hidden="true"></span>
+                  <span class="trip-heat-swatch trip-heat-1" aria-hidden="true"></span>
+                  <span class="trip-heat-swatch trip-heat-2" aria-hidden="true"></span>
+                  <span class="trip-heat-swatch trip-heat-3" aria-hidden="true"></span>
+                  <span class="trip-heat-swatch trip-heat-4" aria-hidden="true"></span>
+                  <span id="trip-heat-max" class="text-xs gfx-muted gfx-num">Nhiều km</span>
+                </div>
+                <div id="trip-cal-filter-info" class="flex-row text-xs gfx-muted gfx-num"></div>
+              </div>
+            </article>
             <div class="grid-3">
-              <div id="trip-list" class="span-2 stack-sm"></div>
+              <div class="span-2 stack-sm">
+                <div class="flex-between">
+                  <h3 class="gfx-micro-label">Chuyến đi gần đây</h3>
+                  <span id="trip-list-meta" class="text-xs gfx-muted gfx-num"></span>
+                </div>
+                <div id="trip-list" class="stack-sm"></div>
+              </div>
               <aside id="trip-detail" class="gfx-card hide-below-lg sticky-lg stack-md" aria-label="Chi tiết chuyến đi"></aside>
             </div>
           </div>
@@ -906,6 +951,6 @@
     </div>
   </dialog>
 
-  <script src="/static/app.js?v=10"></script>
+  <script src="/static/app.js?v=12"></script>
 </body>
 </html>

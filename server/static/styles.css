@@ -374,6 +374,59 @@
   .trip-row:hover:not(:disabled) { border-color: var(--gfx-accent); background-color: var(--gfx-elevated); }
   .trip-row[aria-pressed="true"] { border-color: var(--gfx-accent); background-color: var(--gfx-accent-soft); }
 
+  /* Journeys Calendar & Heatmap */
+  .trip-cal-mode { display: inline-flex; align-items: center; gap: 4px; }
+  .trip-cal-mode .gfx-filter-btn { padding: 5px 10px; font-size: 12px; }
+  .trip-cal-controls { display: inline-flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+  .trip-cal-nav { width: 32px; height: 32px; padding: 0; font-size: 16px; line-height: 1; }
+  .trip-cal-month { min-width: 78px; text-align: center; font-size: 13px; font-weight: 700; color: var(--gfx-text); }
+  .trip-cal-weekdays,
+  .trip-cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; }
+  .trip-cal-grid.is-month { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  @media (min-width: 640px) { .trip-cal-grid.is-month { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
+  .trip-cal-weekdays { text-align: center; font-size: 11px; font-weight: 700; color: var(--gfx-muted); letter-spacing: 0.04em; text-transform: uppercase; }
+  .trip-cal-empty { aspect-ratio: 1 / 0.85; border-radius: 8px; }
+  .trip-cal-cell {
+    position: relative; aspect-ratio: 1 / 0.85; min-height: 40px; padding: 4px 2px; border-radius: 8px;
+    border: 1px solid var(--gfx-line); background-color: var(--gfx-bg); color: var(--gfx-muted);
+    font-family: inherit; font-variant-numeric: tabular-nums; cursor: pointer;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+    transition: border-color 140ms ease, transform 120ms ease, background-color 140ms ease;
+  }
+  .trip-cal-cell.is-month-cell { aspect-ratio: auto; min-height: 62px; padding: 8px 6px; gap: 3px; }
+  .trip-cal-cell:hover { border-color: var(--gfx-accent); }
+  .trip-cal-cell.is-today { border-color: var(--gfx-line-strong); border-style: dashed; }
+  .trip-cal-cell[aria-pressed="true"] {
+    border: 2px solid var(--gfx-accent);
+    box-shadow: 0 0 0 2px var(--gfx-accent-glow);
+    color: var(--gfx-text);
+  }
+  .trip-cal-day { font-size: 12px; font-weight: 700; line-height: 1; }
+  .trip-cal-val { font-size: 10px; font-weight: 700; line-height: 1; opacity: 0.92; }
+  .trip-cal-sub { font-size: 10px; font-weight: 600; line-height: 1; opacity: 0.8; }
+  .trip-cal-dot { width: 5px; height: 5px; border-radius: 9999px; background-color: currentColor; display: none; }
+
+  .trip-heat-0 { background-color: var(--gfx-bg); border-color: var(--gfx-line); color: var(--gfx-muted); }
+  .trip-heat-1 { background-color: rgb(25 203 231 / 0.18); border-color: rgb(25 203 231 / 0.35); color: var(--gfx-text); }
+  .trip-heat-2 { background-color: rgb(25 203 231 / 0.36); border-color: rgb(25 203 231 / 0.58); color: var(--gfx-text); }
+  .trip-heat-3 { background-color: rgb(25 203 231 / 0.62); border-color: rgb(25 203 231 / 0.85); color: #04151e; }
+  .trip-heat-4 { background-color: var(--gfx-accent); border-color: var(--gfx-accent); color: var(--gfx-accent-ink); }
+  @supports (color: color-mix(in srgb, red 50%, blue)) {
+    .trip-heat-1 { background-color: color-mix(in srgb, var(--gfx-accent) 18%, var(--gfx-bg)); border-color: color-mix(in srgb, var(--gfx-accent) 35%, var(--gfx-line)); }
+    .trip-heat-2 { background-color: color-mix(in srgb, var(--gfx-accent) 36%, var(--gfx-bg)); border-color: color-mix(in srgb, var(--gfx-accent) 55%, var(--gfx-line)); }
+    .trip-heat-3 { background-color: color-mix(in srgb, var(--gfx-accent) 62%, var(--gfx-bg)); border-color: color-mix(in srgb, var(--gfx-accent) 80%, var(--gfx-line)); }
+  }
+
+  .trip-cal-footer { gap: 8px; }
+  .trip-heat-legend { display: inline-flex; align-items: center; gap: 4px; }
+  .trip-heat-swatch { width: 12px; height: 12px; border-radius: 3px; border: 1px solid var(--gfx-line); display: inline-block; }
+  @media (max-width: 479px) {
+    .trip-cal-weekdays, .trip-cal-grid { gap: 4px; }
+    .trip-cal-cell:not(.is-month-cell) { min-height: 36px; border-radius: 7px; }
+    .trip-cal-cell:not(.is-month-cell) .trip-cal-val { display: none; }
+    .trip-cal-cell:not(.is-month-cell) .trip-cal-dot { display: block; }
+  }
+
   /* Responsive Tables */
   .table-region { container-type: inline-size; overflow-x: auto; border: 1px solid var(--gfx-line); border-radius: 12px; }
   .gfx-table { width: 100%; border-collapse: collapse; font-size: 13px; text-align: left; font-variant-numeric: tabular-nums; }
