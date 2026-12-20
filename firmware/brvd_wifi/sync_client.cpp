@@ -32,6 +32,13 @@ constexpr char kKeyWanUrl[] = "wan_url";
 constexpr char kKeyLastTrip[] = "last_trip";
 constexpr char kKeyLastHealth[] = "last_h";
 constexpr char kKeyPendingOta[] = "ota_pend";
+constexpr char kKeyWebCfg[] = "web_cfg";
+constexpr std::uint32_t kWebCfgMagic = 0xB4D00002u;
+
+struct WebCfgBlob {
+    std::uint32_t magic;
+    WebConfig cfg;
+};
 
 constexpr char kDefaultLanUrl[] = "http://192.168.1.11:2205";
 constexpr char kDefaultWanUrl[] = "https://brvd.cuong.win";
@@ -45,6 +52,7 @@ TaskHandle_t g_task = nullptr;
 
 Status g_status{};
 VehicleSnapshot g_vehicle{};
+WebConfig g_web_cfg{};
 bool g_wifi_connected = false;
 bool g_parked = true;
 bool g_usb_busy = false;
@@ -98,6 +106,14 @@ void load_config() {
         if (nvs_get_u8(h, kKeyPendingOta, &pend) == ESP_OK && pend == 1) {
             g_boot_report_needed = true;
         }
+        WebCfgBlob blob{};
+        std::size_t blob_len = sizeof(blob);
+        if (nvs_get_blob(h, kKeyWebCfg, &blob, &blob_len) == ESP_OK &&
+            blob_len == sizeof(blob) && blob.magic == kWebCfgMagic && blob.cfg.valid) {
+            portENTER_CRITICAL(&g_lock);
+            g_web_cfg = blob.cfg;
+            portEXIT_CRITICAL(&g_lock);
+        }
         nvs_close(h);
     }
 
@@ -128,6 +144,15 @@ void save_pending_ota(std::uint8_t val) {
     nvs_handle_t h{};
     if (nvs_open(kNvsNs, NVS_READWRITE, &h) == ESP_OK) {
         if (nvs_set_u8(h, kKeyPendingOta, val) == ESP_OK) (void)nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+void save_web_cfg(const WebConfig& cfg) {
+    WebCfgBlob blob{kWebCfgMagic, cfg};
+    nvs_handle_t h{};
+    if (nvs_open(kNvsNs, NVS_READWRITE, &h) == ESP_OK) {
+        if (nvs_set_blob(h, kKeyWebCfg, &blob, sizeof(blob)) == ESP_OK) (void)nvs_commit(h);
         nvs_close(h);
     }
 }
@@ -186,6 +211,122 @@ bool json_get_str(const std::string& body, const char* key, char* out, std::size
     return true;
 }
 
+bool json_get_i32(const std::string& body, const char* key, std::int32_t& out) {
+    const std::string needle = std::string("\"") + key + "\"";
+    auto pos = body.find(needle);
+    if (pos == std::string::npos) return false;
+    pos = body.find(':', pos + needle.size());
+    if (pos == std::string::npos) return false;
+    while (++pos < body.size() && (body[pos] == ' ' || body[pos] == '\t')) {}
+    if (pos >= body.size() || (body[pos] != '-' && (body[pos] < '0' || body[pos] > '9'))) return false;
+    out = static_cast<std::int32_t>(std::strtol(body.c_str() + pos, nullptr, 10));
+    return true;
+}
+
+bool json_get_float(const std::string& body, const char* key, float& out) {
+    const std::string needle = std::string("\"") + key + "\"";
+    auto pos = body.find(needle);
+    if (pos == std::string::npos) return false;
+    pos = body.find(':', pos + needle.size());
+    if (pos == std::string::npos) return false;
+    while (++pos < body.size() && (body[pos] == ' ' || body[pos] == '\t')) {}
+    if (pos >= body.size() || (body[pos] != '-' && (body[pos] < '0' || body[pos] > '9'))) return false;
+    out = std::strtof(body.c_str() + pos, nullptr);
+    return true;
+}
+
+bool parse_vehicle_config(const std::string& resp, WebConfig& out) {
+    const auto key_pos = resp.find("\"vehicle_config\"");
+    if (key_pos == std::string::npos) return false;
+    const auto obj_start = resp.find('{', key_pos + 16);
+    if (obj_start == std::string::npos) return false;
+    // Track nested braces so trip_names object inside vehicle_config is included safely.
+    int depth = 0;
+    std::size_t obj_end = obj_start;
+    bool in_str = false;
+    for (; obj_end < resp.size(); ++obj_end) {
+        const char ch = resp[obj_end];
+        if (ch == '"' && (obj_end == 0 || resp[obj_end - 1] != '\\')) in_str = !in_str;
+        if (in_str) continue;
+        if (ch == '{') ++depth;
+        else if (ch == '}') {
+            --depth;
+            if (depth == 0) break;
+        }
+    }
+    if (depth != 0) return false;
+    const std::string sub = resp.substr(obj_start, obj_end - obj_start + 1);
+
+    WebConfig cfg{};
+    cfg.valid = true;
+    (void)json_get_u32(sub, "base_odo_km", cfg.base_odo_km);
+    (void)json_get_u32(sub, "total_odo_km", cfg.total_odo_km);
+    float k_val = 1.0f;
+    if (json_get_float(sub, "fuel_factor_k", k_val) && k_val >= 0.2f && k_val <= 3.0f) cfg.fuel_factor_k = k_val;
+    (void)json_get_u32(sub, "fuel_price_vnd", cfg.fuel_price_vnd);
+
+    std::int32_t tmp_i32 = -9999;
+    if (json_get_str(sub, "inspection_due", cfg.inspection_due, sizeof(cfg.inspection_due)) && cfg.inspection_due[0]) {
+        if (json_get_i32(sub, "inspection_days", tmp_i32) && tmp_i32 > -5000 && tmp_i32 < 5000) {
+            cfg.has_inspection_due = true;
+            cfg.inspection_days = static_cast<std::int16_t>(tmp_i32);
+        }
+    }
+    tmp_i32 = -9999;
+    if (json_get_str(sub, "insurance_due", cfg.insurance_due, sizeof(cfg.insurance_due)) && cfg.insurance_due[0]) {
+        if (json_get_i32(sub, "insurance_days", tmp_i32) && tmp_i32 > -5000 && tmp_i32 < 5000) {
+            cfg.has_insurance_due = true;
+            cfg.insurance_days = static_cast<std::int16_t>(tmp_i32);
+        }
+    }
+    if (cfg.total_odo_km > 0) {
+        std::int32_t o_rem = 0, t_rem = 0;
+        std::uint32_t o_pct = 0, t_pct = 0;
+        if (json_get_i32(sub, "oil_rem_km", o_rem) && json_get_u32(sub, "oil_pct", o_pct) &&
+            json_get_i32(sub, "tire_rem_km", t_rem) && json_get_u32(sub, "tire_pct", t_pct)) {
+            cfg.has_maint = true;
+            cfg.oil_rem_km = o_rem;
+            cfg.oil_pct = static_cast<std::uint8_t>(std::min<std::uint32_t>(o_pct, 100));
+            cfg.tire_rem_km = t_rem;
+            cfg.tire_pct = static_cast<std::uint8_t>(std::min<std::uint32_t>(t_pct, 100));
+        }
+    }
+
+    // Parse "trip_names":{"1":"Nha - Crescent","2":"..."}
+    const auto tn_pos = sub.find("\"trip_names\"");
+    if (tn_pos != std::string::npos) {
+        const auto tn_start = sub.find('{', tn_pos + 12);
+        const auto tn_end = tn_start != std::string::npos ? sub.find('}', tn_start + 1) : std::string::npos;
+        if (tn_start != std::string::npos && tn_end != std::string::npos) {
+            std::size_t p = tn_start + 1;
+            while (p < tn_end && cfg.trip_name_count < 8) {
+                const auto k1 = sub.find('"', p);
+                if (k1 == std::string::npos || k1 >= tn_end) break;
+                const auto k2 = sub.find('"', k1 + 1);
+                if (k2 == std::string::npos || k2 >= tn_end) break;
+                const std::uint32_t id = static_cast<std::uint32_t>(std::strtoul(sub.c_str() + k1 + 1, nullptr, 10));
+                const auto colon = sub.find(':', k2 + 1);
+                const auto v1 = colon != std::string::npos ? sub.find('"', colon + 1) : std::string::npos;
+                if (v1 == std::string::npos || v1 >= tn_end) break;
+                auto& entry = cfg.trip_names[cfg.trip_name_count];
+                entry.id = id;
+                std::size_t o = 0;
+                std::size_t vp = v1 + 1;
+                while (vp < tn_end && sub[vp] != '"' && o + 1 < sizeof(entry.name)) {
+                    if (sub[vp] == '\\' && vp + 1 < tn_end) ++vp;
+                    entry.name[o++] = sub[vp++];
+                }
+                entry.name[o] = '\0';
+                if (id > 0 && entry.name[0] != '\0') ++cfg.trip_name_count;
+                p = (vp < tn_end) ? vp + 1 : tn_end;
+            }
+        }
+    }
+
+    out = cfg;
+    return true;
+}
+
 bool is_https(const char* url) {
     return url && std::strncmp(url, "https://", 8) == 0;
 }
@@ -214,7 +355,7 @@ int http_post_json(const char* url, const std::string& payload, int timeout_ms, 
             status_code = esp_http_client_get_status_code(client);
             char buf[256];
             int r = 0;
-            while (resp_out.size() < 2048 && (r = esp_http_client_read(client, buf, sizeof(buf))) > 0) {
+            while (resp_out.size() < 4096 && (r = esp_http_client_read(client, buf, sizeof(buf))) > 0) {
                 resp_out.append(buf, static_cast<std::size_t>(r));
             }
         }
@@ -372,6 +513,19 @@ bool do_ingest_once() {
     const bool auto_push = std::strcmp(ota_mode, "auto_push") == 0;
     copy_str(g_ota_sha256, sizeof(g_ota_sha256), ota_sha);
     g_ota_size = ota_sz;
+
+    WebConfig parsed_cfg{};
+    if (parse_vehicle_config(resp, parsed_cfg)) {
+        portENTER_CRITICAL(&g_lock);
+        g_web_cfg = parsed_cfg;
+        portEXIT_CRITICAL(&g_lock);
+        save_web_cfg(parsed_cfg);
+        ESP_LOGI(kTag, "WebConfig updated odo=%lu k=%.3f price=%lu trips=%u",
+                 static_cast<unsigned long>(parsed_cfg.total_odo_km),
+                 static_cast<double>(parsed_cfg.fuel_factor_k),
+                 static_cast<unsigned long>(parsed_cfg.fuel_price_vnd),
+                 static_cast<unsigned>(parsed_cfg.trip_name_count));
+    }
 
     portENTER_CRITICAL(&g_lock);
     g_status.using_lan = used_lan;
@@ -629,7 +783,7 @@ bool start() {
     if (g_task) return true;
     load_config();
     // Internal RAM stack required because esp_ota_write / NVS disable flash cache.
-    const BaseType_t ok = xTaskCreate(sync_task, "brvd_sync", 6144, nullptr, 3, &g_task);
+    const BaseType_t ok = xTaskCreate(sync_task, "brvd_sync", 8192, nullptr, 3, &g_task);
     (void)xTaskCreate(serial_cmd_task, "brvd_sync_cmd", 4096, nullptr, 2, nullptr);
     return ok == pdPASS;
 }
@@ -666,6 +820,14 @@ Status status() {
     Status copy;
     portENTER_CRITICAL(&g_lock);
     copy = g_status;
+    portEXIT_CRITICAL(&g_lock);
+    return copy;
+}
+
+WebConfig web_config() {
+    WebConfig copy;
+    portENTER_CRITICAL(&g_lock);
+    copy = g_web_cfg;
     portEXIT_CRITICAL(&g_lock);
     return copy;
 }

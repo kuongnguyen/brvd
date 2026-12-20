@@ -6,7 +6,9 @@ import hashlib
 import hmac
 import json
 import time
+import unicodedata
 import uuid
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -99,6 +101,97 @@ def _safe_child(base: Path, filename: str) -> Path:
     if resolved_base not in target.parents:
         raise HTTPException(status_code=400, detail="Invalid path")
     return target
+
+
+def _clean_vi_label(text: str, max_chars: int = 24, max_bytes: int = 44) -> str:
+    """Keep NFC Vietnamese UTF-8 accents, collapse whitespace, and cap safely by UTF-8 bytes."""
+    if not text:
+        return ""
+    s = unicodedata.normalize("NFC", " ".join(text.split()))
+    out = ""
+    for ch in s[:max_chars]:
+        if ord(ch) < 0x20:
+            continue
+        nxt = out + ch
+        if len(nxt.encode("utf-8")) > max_bytes:
+            break
+        out = nxt
+    return out.strip()
+
+
+def _days_left_vn(due_str: str) -> Optional[int]:
+    if not due_str or len(due_str) < 10:
+        return None
+    try:
+        due = date.fromisoformat(due_str[:10])
+    except ValueError:
+        return None
+    today_vn = (datetime.now(timezone.utc) + timedelta(hours=7)).date()
+    return (due - today_vn).days
+
+
+def _build_device_vehicle_config(settings: dict[str, str]) -> dict[str, Any]:
+    """Compact offline-safe summary sent back inside /api/v1/ingest (no secrets, no VIN)."""
+    trips = db.list_trips(200)
+    base_odo = float(settings.get("base_odo_km") or 0)
+    brvd_km = sum(int(t.get("distance_m") or 0) for t in trips) / 1000.0
+    total_odo = int(round(base_odo + brvd_km))
+
+    k_val = float(settings.get("fuel_factor_k") or 1.0)
+    if not (0.2 <= k_val <= 3.0):
+        k_val = 1.0
+    price_vnd = max(0, int(float(settings.get("fuel_price_vnd") or 0)))
+
+    expenses = db.list_expenses(limit=200)
+    insp_due = ""
+    ins_due = ""
+    for ex in expenses:
+        due = str(ex.get("next_due_date") or "").strip()[:10]
+        if not due:
+            continue
+        if ex.get("category") == "inspection" and due > insp_due:
+            insp_due = due
+        elif ex.get("category") == "insurance" and due > ins_due:
+            ins_due = due
+
+    oil_rem = 0
+    oil_pct = 0
+    tire_rem = 0
+    tire_pct = 0
+    if total_odo > 0:
+        oil_rem = ((total_odo // 5000) + 1) * 5000 - total_odo
+        oil_pct = max(0, min(100, round(((5000 - oil_rem) / 5000) * 100)))
+        tire_rem = ((total_odo // 10000) + 1) * 10000 - total_odo
+        tire_pct = max(0, min(100, round(((10000 - tire_rem) / 10000) * 100)))
+
+    trip_names: dict[str, str] = {}
+    for t in trips:
+        raw_name = str(t.get("name") or "").strip()
+        if not raw_name:
+            continue
+        vi_name = _clean_vi_label(raw_name, 24, 44)
+        if vi_name:
+            trip_names[str(t["id"])] = vi_name
+            if len(trip_names) >= 8:
+                break
+
+    insp_days = _days_left_vn(insp_due)
+    ins_days = _days_left_vn(ins_due)
+    return {
+        "base_odo_km": int(round(base_odo)),
+        "total_odo_km": total_odo,
+        "fuel_factor_k": round(k_val, 3),
+        "fuel_price_vnd": price_vnd,
+        "inspection_due": insp_due,
+        "inspection_days": insp_days if insp_days is not None else -9999,
+        "insurance_due": ins_due,
+        "insurance_days": ins_days if ins_days is not None else -9999,
+        "oil_rem_km": oil_rem,
+        "oil_pct": oil_pct,
+        "tire_rem_km": tire_rem,
+        "tire_pct": tire_pct,
+        "trip_names": trip_names,
+    }
 
 
 def _ota_manifest_payload(current_version: str = "") -> dict[str, Any]:
@@ -262,6 +355,7 @@ def device_ingest(body: IngestBody, request: Request) -> dict[str, Any]:
         "ota_version": manifest["version"],
         "ota_sha256": manifest["sha256"],
         "ota_size": manifest["size_bytes"],
+        "vehicle_config": _build_device_vehicle_config(settings),
     }
 
 

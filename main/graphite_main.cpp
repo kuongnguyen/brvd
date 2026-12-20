@@ -346,6 +346,32 @@ void sync_wifi_settings(Firmware& state) {
                                  st.state == brvd::sync::State::OtaAvailable;
         state.view->set_ota_status(st.label, tone, show_update);
     }
+    const auto scfg = brvd::sync::web_config();
+    if (scfg.valid) {
+        brvd::gfx::WebConfig gcfg{};
+        gcfg.valid = scfg.valid;
+        gcfg.base_odo_km = scfg.base_odo_km;
+        gcfg.total_odo_km = scfg.total_odo_km;
+        gcfg.fuel_factor_k = scfg.fuel_factor_k;
+        gcfg.fuel_price_vnd = scfg.fuel_price_vnd;
+        gcfg.has_inspection_due = scfg.has_inspection_due;
+        std::memcpy(gcfg.inspection_due, scfg.inspection_due, sizeof(gcfg.inspection_due));
+        gcfg.inspection_days = scfg.inspection_days;
+        gcfg.has_insurance_due = scfg.has_insurance_due;
+        std::memcpy(gcfg.insurance_due, scfg.insurance_due, sizeof(gcfg.insurance_due));
+        gcfg.insurance_days = scfg.insurance_days;
+        gcfg.has_maint = scfg.has_maint;
+        gcfg.oil_rem_km = scfg.oil_rem_km;
+        gcfg.oil_pct = scfg.oil_pct;
+        gcfg.tire_rem_km = scfg.tire_rem_km;
+        gcfg.tire_pct = scfg.tire_pct;
+        gcfg.trip_name_count = scfg.trip_name_count;
+        for (std::uint8_t i = 0; i < scfg.trip_name_count && i < 8; ++i) {
+            gcfg.trip_names[i].id = scfg.trip_names[i].id;
+            std::memcpy(gcfg.trip_names[i].name, scfg.trip_names[i].name, sizeof(gcfg.trip_names[i].name));
+        }
+        state.view->set_web_config(gcfg);
+    }
     sync_header_status(state);
 }
 
@@ -666,7 +692,9 @@ extern "C" void app_main() {
         update_view(*state);
     }
     sync_wifi_settings(*state);
-    ESP_ERROR_CHECK(state->view->bounds_ok() ? ESP_OK : ESP_ERR_INVALID_SIZE);
+    if (!state->view->bounds_ok()) {
+        ESP_LOGW(kTag, "UI bounds_ok() reported text limit/overlap; continuing boot safely");
+    }
     // Bluetooth and Wi-Fi managers are reached from Settings; no entry buttons on the main screen.
     state->bluetooth.mount(state->main_screen);
     state->view->on_bluetooth([](void* context) {

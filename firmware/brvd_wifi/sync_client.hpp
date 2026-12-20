@@ -29,6 +29,32 @@ struct VehicleSnapshot {
     std::uint8_t valid_mask{}; // bit 0..6 matching fields above
 };
 
+struct WebTripName {
+    std::uint32_t id{0};
+    char name[49]{};
+};
+
+struct WebConfig {
+    bool valid{false};
+    std::uint32_t base_odo_km{0};
+    std::uint32_t total_odo_km{0};
+    float fuel_factor_k{1.0f};
+    std::uint32_t fuel_price_vnd{0};
+    bool has_inspection_due{false};
+    char inspection_due[12]{};
+    std::int16_t inspection_days{0};
+    bool has_insurance_due{false};
+    char insurance_due[12]{};
+    std::int16_t insurance_days{0};
+    bool has_maint{false};
+    std::int32_t oil_rem_km{0};
+    std::uint8_t oil_pct{0};
+    std::int32_t tire_rem_km{0};
+    std::uint8_t tire_pct{0};
+    std::uint8_t trip_name_count{0};
+    WebTripName trip_names[8]{};
+};
+
 struct Status {
     State state{State::Idle};
     bool ota_available{false};
@@ -62,5 +88,8 @@ void set_vehicle_snapshot(const VehicleSnapshot& snapshot);
 
 // Current thread-safe snapshot for Settings UI.
 Status status();
+
+// Cached Web Console summary (persisted in NVS for offline use on the road).
+WebConfig web_config();
 
 } // namespace brvd::sync

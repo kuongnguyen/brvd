@@ -3,6 +3,7 @@
 #include "model.hpp"
 #include "status_bar.hpp"
 #include "theme.hpp"
+#include "web_config.hpp"
 #include <lvgl.h>
 #include <array>
 #include <cstdint>
@@ -31,6 +32,8 @@ public:
     void on_ota_update(void (*callback)(void*), void* context) noexcept {
         ota_cb_ = callback; ota_ctx_ = context;
     }
+    void set_web_config(const WebConfig& config);
+    const WebConfig& web_config() const noexcept { return web_cfg_; }
     void set_time_text(const char* value);
     void set_wifi_status(const char* value, bool connected = false);
     // Display backlight brightness (10..100 %, step 10 %). set_brightness() is for boot-time load and never notifies.
@@ -72,12 +75,12 @@ public:
     lv_obj_t* wifi_button() const noexcept { return wifi_button_; }
     bool bounds_ok() const;          // visible text fits its box and does not overlap
     unsigned object_count() const;
-    // Health page: CODES (MIL + stored DTC list from Mode 03), READY (readiness table), ENGINE (since-clear values).
-    enum class HealthTab : std::uint8_t { Codes, Ready, Engine, Count };
+    // Health page: CODES (MIL + stored DTC list from Mode 03), READY (readiness table), ENGINE (since-clear values), DOCS (Web reminders).
+    enum class HealthTab : std::uint8_t { Codes, Ready, Engine, Docs, Count };
     static constexpr std::size_t kDtcPerPage = 6;
     void set_health_tab(HealthTab tab);
     HealthTab health_tab() const noexcept { return health_tab_; }
-    lv_obj_t* health_button(int action) const noexcept { return health_buttons_[static_cast<std::size_t>(action)]; }   // 0..2 tabs, 3 older, 4 newer
+    lv_obj_t* health_button(int action) const noexcept { return health_buttons_[static_cast<std::size_t>(action)]; }   // 0..3 tabs, 4 older, 5 newer
     void refresh_health();
     // Journeys page. The history is owned by the host and must outlive the view; nullptr = no saved trips.
     // Selection is by trip id (0 = live trip). Call refresh_journeys() after the host changed the history.
@@ -107,6 +110,8 @@ private:
     void build_health_codes(lv_obj_t* group);
     void build_health_ready(lv_obj_t* group);
     void build_health_engine(lv_obj_t* group);
+    void build_health_docs(lv_obj_t* group);
+    void refresh_web_overlays();
     void build_settings(lv_obj_t* page);
     void build_alerts(lv_obj_t* settings_page);
     void refresh_alerts();
@@ -184,6 +189,7 @@ private:
     lv_obj_t *speed_arc_{nullptr}, *speed_scale_{nullptr};
     lv_obj_t *speed_{nullptr}, *speed_tag_{nullptr}, *rpm_{nullptr}, *rpm_tag_{nullptr}, *rpm_fill_{nullptr};
     lv_obj_t* vin_{nullptr};
+    lv_obj_t *vehicle_console_line_{nullptr}, *vehicle_docs_badge_{nullptr};
     std::array<lv_obj_t*, kVehicleRows> vehicle_values_{}, vehicle_units_{};
     Metric distance_{}, journey_time_{}, avg_fuel_{};
     std::array<lv_obj_t*, 10> journey_buttons_{};            // 7 chart slots, older, newer, LIVE
@@ -198,9 +204,18 @@ private:
     Journeys journeys_{};
     lv_obj_t *mil_{nullptr}, *dtc_{nullptr};
     Metric warmups_{}, dist_clear_{}, fuel_system_{}, stft_{}, ltft_{}, dist_mil_{};
-    std::array<lv_obj_t*, 5> health_buttons_{};              // 3 tabs, DTC older, DTC newer
-    std::array<NavContext, 5> health_context_{};
-    std::array<lv_obj_t*, 3> health_group_{};
+    std::array<lv_obj_t*, 6> health_buttons_{};              // 4 tabs, DTC older, DTC newer
+    std::array<NavContext, 6> health_context_{};
+    std::array<lv_obj_t*, 4> health_group_{};
+    lv_obj_t *health_docs_badge_{nullptr};
+    lv_obj_t *docs_insp_date_{nullptr}, *docs_insp_days_{nullptr};
+    lv_obj_t *docs_ins_date_{nullptr}, *docs_ins_days_{nullptr};
+    lv_obj_t *docs_odo_line_{nullptr};
+    lv_obj_t *docs_oil_rem_{nullptr}, *docs_oil_bar_{nullptr};
+    lv_obj_t *docs_tire_rem_{nullptr}, *docs_tire_bar_{nullptr};
+    lv_obj_t *docs_fuel_line_{nullptr};
+    lv_obj_t *settings_web_value_{nullptr};
+    WebConfig web_cfg_{};
     std::array<lv_obj_t*, kDtcPerPage> dtc_code_{}, dtc_category_{};
     std::array<lv_obj_t*, 2> dtc_dividers_{};
     lv_obj_t *dtc_status_{nullptr}, *dtc_message_{nullptr}, *dtc_reason_{nullptr}, *dtc_range_{nullptr}, *ready_summary_{nullptr};

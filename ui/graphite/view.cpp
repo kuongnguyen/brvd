@@ -1,7 +1,9 @@
 #include "view.hpp"
 #include "assets/brvd_icons.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 LV_FONT_DECLARE(brvd_bold_14)
 LV_FONT_DECLARE(brvd_bold_16)
@@ -246,7 +248,9 @@ void View::build_drive(lv_obj_t* p) {
 void View::build_vehicle(lv_obj_t* p) {
     constexpr int pg = 1;
     icon(p, &brvd_ic_car, 16, 10, &st_icon_accent_);
-    text(p, pg, "My Vehicle", &brvd_bold_22, &st_txt_, 38, 6, 280, 26);
+    text(p, pg, "My Vehicle", &brvd_bold_22, &st_txt_, 38, 6, 200, 26);
+    vehicle_docs_badge_ = text(p, pg, "", &brvd_bold_14, &st_warn_, 256, 10, 144, 24, LV_TEXT_ALIGN_RIGHT);
+    lv_obj_set_style_pad_top(vehicle_docs_badge_, 4, 0);
     card(p, 16, 40, 384, 320);
     icon(p, &brvd_ic_car, 30, 50, &st_icon_muted_);
     text(p, pg, "VEHICLE PROFILE", &brvd_bold_14, &st_muted_, 50, 50, 200, 16);
@@ -258,7 +262,8 @@ void View::build_vehicle(lv_obj_t* p) {
     lv_obj_remove_flag(image, LV_OBJ_FLAG_CLICKABLE);
     text(p, pg, "VIN", &brvd_bold_14, &st_muted_, 30, 296, 40, 18);
     vin_ = text(p, pg, "--", &brvd_bold_16, &st_txt_, 72, 294, 316, 20);
-    text(p, pg, "PROFILE: OWNER-CONFIGURED", &brvd_bold_14, &st_muted_, 30, 328, 340, 16);
+    vehicle_console_line_ = text(p, pg, "PROFILE: OWNER-CONFIGURED", &brvd_bold_14, &st_muted_, 30, 322, 356, 24);
+    lv_obj_set_style_pad_top(vehicle_console_line_, 4, 0);
     card(p, 412, 40, 372, 320);
     for (std::size_t i = 0; i < kVehicleRows; ++i) {
         const int y = 52 + static_cast<int>(i) * 37;
@@ -311,8 +316,10 @@ void View::build_journeys(lv_obj_t* p) {
 
     // Right card: details of the selected trip (live by default).
     card(p, 400, 136, 384, 224);
-    journey_title_ = text(p, pg, "", &brvd_bold_14, &st_muted_, 414, 146, 220, 16);
-    journey_status_ = text(p, pg, "", &brvd_bold_14, &st_accent_, 640, 146, 130, 16, LV_TEXT_ALIGN_RIGHT);
+    journey_title_ = text(p, pg, "", &brvd_bold_14, &st_muted_, 414, 142, 228, 24);
+    lv_obj_set_style_pad_top(journey_title_, 4, 0);
+    journey_status_ = text(p, pg, "", &brvd_bold_14, &st_accent_, 644, 142, 126, 24, LV_TEXT_ALIGN_RIGHT);
+    lv_obj_set_style_pad_top(journey_status_, 4, 0);
     for (std::size_t i = 0; i < kJourneyRows; ++i) {
         const int y = 172 + static_cast<int>(i) * 36;
         if (i > 0) box(p, 414, y - 3, 356, 1, &st_line_);
@@ -334,11 +341,53 @@ void View::refresh_journeys() {
     const auto& c = palette(theme_);
     apply_metric(distance_, j.distance); apply_metric(journey_time_, j.drive_time); apply_metric(avg_fuel_, j.avg_fuel);
     set_text(journey_summary_, j.summary.data());
-    set_text(journey_title_, j.title.data());
+    if (web_cfg_.valid && !j.live_selected) {
+        const char* web_name = web_cfg_.find_trip_name(journey_sel_);
+        if (web_name) {
+            char tbuf[64]{};
+            std::snprintf(tbuf, sizeof tbuf, "#%lu %s", static_cast<unsigned long>(journey_sel_), web_name);
+            set_text(journey_title_, tbuf);
+        } else {
+            set_text(journey_title_, j.title.data());
+        }
+    } else {
+        set_text(journey_title_, j.title.data());
+    }
     set_text(journey_status_, j.status.data());
     tone(journey_status_, j.status_tone, true);
     set_text(journey_range_, j.range.data());
     for (std::size_t i = 0; i < kJourneyRows; ++i) apply_row(journey_rows_[i], j.rows[i]);
+    if (web_cfg_.valid && web_cfg_.fuel_factor_k > 0.2f && std::fabs(web_cfg_.fuel_factor_k - 1.0f) > 0.005f) {
+        const double kf = static_cast<double>(web_cfg_.fuel_factor_k);
+        if (j.rows[2].current) {
+            const double raw_l = std::strtod(j.rows[2].text.data(), nullptr);
+            if (raw_l > 0.0) {
+                const double cal_l = raw_l * kf;
+                char buf[24]{};
+                std::snprintf(buf, sizeof buf, "%.2f", cal_l);
+                set_text(journey_rows_[2], buf);
+                if (web_cfg_.fuel_price_vnd > 0) {
+                    const unsigned long cost = static_cast<unsigned long>(cal_l * web_cfg_.fuel_price_vnd + 0.5);
+                    std::snprintf(buf, sizeof buf, "~%lu đ", cost);
+                    set_text(journey_status_, buf);
+                    tone(journey_status_, Tone::Accent, true);
+                }
+            }
+        }
+        if (j.rows[3].current) {
+            const double raw_l100 = std::strtod(j.rows[3].text.data(), nullptr);
+            if (raw_l100 > 0.0) {
+                char buf[24]{};
+                std::snprintf(buf, sizeof buf, "%.1f", raw_l100 * kf);
+                set_text(journey_rows_[3], buf);
+                set_text(avg_fuel_.value, buf);
+                tone(avg_fuel_.value, Tone::Accent, true);
+                std::snprintf(buf, sizeof buf, "k=%.2f", kf);
+                set_text(avg_fuel_.tag, buf);
+                tone(avg_fuel_.tag, Tone::Accent, true);
+            }
+        }
+    }
     set_text(journey_empty_, j.history_empty ? "NO SAVED TRIPS YET" : "");
     set_text(journey_hint_, j.history_empty ? "Saved after a 0.2 km LIVE drive" : "");
     for (std::size_t i = 0; i < kJourneySlots; ++i) {
@@ -383,10 +432,12 @@ void View::build_health(lv_obj_t* p) {
     build_group_ = -1;
     icon(p, &brvd_ic_heart, 16, 14, &st_icon_accent_);
     text(p, pg, "Vehicle Health", &brvd_bold_22, &st_txt_, 38, 10, 174, 26);
+    health_docs_badge_ = text(p, pg, "", &brvd_bold_14, &st_warn_, 218, 12, 114, 24);
+    lv_obj_set_style_pad_top(health_docs_badge_, 4, 0);
     // Unified SAVE LOG now lives in Settings (saves J1 + H1 + Vgate logs together).
-    static const char* const kTabs[] = {"CODES", "READY", "ENGINE"};
-    for (std::size_t i = 0; i < 3; ++i) {
-        health_buttons_[i] = button(p, 456 + static_cast<int>(i) * 112, 0, 104, 48, kTabs[i], &brvd_bold_16, pg);
+    static const char* const kTabs[] = {"CODES", "READY", "ENGINE", "DOCS"};
+    for (std::size_t i = 0; i < 4; ++i) {
+        health_buttons_[i] = button(p, 336 + static_cast<int>(i) * 112, 0, 104, 48, kTabs[i], &brvd_bold_16, pg);
         lv_obj_add_style(health_buttons_[i], &st_fill_, LV_STATE_CHECKED);
         health_context_[i] = {this, static_cast<int>(i)};
         lv_obj_add_event_cb(health_buttons_[i], health_event, LV_EVENT_CLICKED, &health_context_[i]);
@@ -399,7 +450,10 @@ void View::build_health(lv_obj_t* p) {
         lv_obj_remove_flag(group, LV_OBJ_FLAG_SCROLLABLE);
         health_group_[g] = group;
         build_group_ = static_cast<int>(g);
-        if (g == 0) build_health_codes(group); else if (g == 1) build_health_ready(group); else build_health_engine(group);
+        if (g == 0) build_health_codes(group);
+        else if (g == 1) build_health_ready(group);
+        else if (g == 2) build_health_engine(group);
+        else build_health_docs(group);
     }
     build_group_ = -1;
 }
@@ -427,10 +481,10 @@ void View::build_health_codes(lv_obj_t* g) {
     }
     dtc_message_ = text(g, pg, "", &brvd_bold_22, &st_txt_, 294, 148, 474, 28, LV_TEXT_ALIGN_CENTER);
     dtc_reason_ = text(g, pg, "", &brvd_bold_14, &st_muted_, 294, 184, 474, 16, LV_TEXT_ALIGN_CENTER);
-    health_buttons_[3] = button(g, 294, 298, 56, 48, "<", &brvd_bold_22, pg);
+    health_buttons_[4] = button(g, 294, 298, 56, 48, "<", &brvd_bold_22, pg);
     dtc_range_ = text(g, pg, "", &brvd_bold_14, &st_muted_, 358, 314, 150, 16, LV_TEXT_ALIGN_CENTER);
-    health_buttons_[4] = button(g, 516, 298, 56, 48, ">", &brvd_bold_22, pg);
-    for (int a = 3; a <= 4; ++a) {
+    health_buttons_[5] = button(g, 516, 298, 56, 48, ">", &brvd_bold_22, pg);
+    for (int a = 4; a <= 5; ++a) {
         health_context_[static_cast<std::size_t>(a)] = {this, a};
         lv_obj_add_event_cb(health_buttons_[static_cast<std::size_t>(a)], health_event, LV_EVENT_CLICKED,
                             &health_context_[static_cast<std::size_t>(a)]);
@@ -464,6 +518,48 @@ void View::build_health_engine(lv_obj_t* g) {
     ltft_ = metric(g, pg, 536, 212, 248, 144, "LONG-TERM TRIM B1", "%", false, &brvd_ic_speed);
 }
 
+void View::build_health_docs(lv_obj_t* g) {
+    constexpr int pg = 3;
+    auto pad_vi = [](lv_obj_t* lbl) { lv_obj_set_style_pad_top(lbl, 5, 0); return lbl; };
+    // Left card: Registration & Insurance expiry
+    card(g, 16, 56, 372, 304);
+    icon(g, &brvd_ic_alert, 30, 66, &st_icon_muted_);
+    pad_vi(text(g, pg, "GIẤY TỜ (TỪ WEB)", &brvd_bold_14, &st_muted_, 50, 61, 280, 26));
+
+    pad_vi(text(g, pg, "ĐĂNG KIỂM + PHÍ ĐB", &brvd_bold_16, &st_txt_, 30, 94, 280, 28));
+    docs_insp_date_ = pad_vi(text(g, pg, "--", &brvd_bold_22, &st_txt_, 30, 124, 186, 36));
+    docs_insp_days_ = pad_vi(text(g, pg, "--", &brvd_bold_14, &st_muted_, 216, 130, 158, 28, LV_TEXT_ALIGN_RIGHT));
+    box(g, 30, 174, 344, 1, &st_line_);
+
+    pad_vi(text(g, pg, "HỢP ĐỒNG BẢO HIỂM", &brvd_bold_16, &st_txt_, 30, 186, 280, 28));
+    docs_ins_date_ = pad_vi(text(g, pg, "--", &brvd_bold_22, &st_txt_, 30, 216, 186, 36));
+    docs_ins_days_ = pad_vi(text(g, pg, "--", &brvd_bold_14, &st_muted_, 216, 222, 158, 28, LV_TEXT_ALIGN_RIGHT));
+    box(g, 30, 268, 344, 1, &st_line_);
+
+    docs_odo_line_ = pad_vi(text(g, pg, "ODO đồng bộ: --", &brvd_bold_14, &st_muted_, 30, 280, 344, 26));
+    pad_vi(text(g, pg, "Lưu cache NVS · dùng offline (không VIN)", &brvd_bold_14, &st_muted_, 30, 314, 344, 26));
+
+    // Right card: Maintenance countdowns & calibrated fuel
+    card(g, 400, 56, 384, 304);
+    icon(g, &brvd_ic_route, 414, 66, &st_icon_muted_);
+    pad_vi(text(g, pg, "BẢO DƯỠNG (TỪ WEB)", &brvd_bold_14, &st_muted_, 434, 61, 290, 26));
+
+    pad_vi(text(g, pg, "Thay dầu 5,000 km", &brvd_bold_16, &st_txt_, 414, 94, 200, 28));
+    docs_oil_rem_ = pad_vi(text(g, pg, "--", &brvd_bold_16, &st_muted_, 614, 94, 156, 28, LV_TEXT_ALIGN_RIGHT));
+    box(g, 414, 134, 356, 10, &st_track_);
+    docs_oil_bar_ = box(g, 414, 134, 0, 10, &st_fill_);
+
+    box(g, 414, 174, 356, 1, &st_line_);
+    pad_vi(text(g, pg, "Đảo lốp / phanh 10k", &brvd_bold_16, &st_txt_, 414, 186, 210, 28));
+    docs_tire_rem_ = pad_vi(text(g, pg, "--", &brvd_bold_16, &st_muted_, 624, 186, 146, 28, LV_TEXT_ALIGN_RIGHT));
+    box(g, 414, 226, 356, 10, &st_track_);
+    docs_tire_bar_ = box(g, 414, 226, 0, 10, &st_fill_);
+
+    box(g, 414, 268, 356, 1, &st_line_);
+    docs_fuel_line_ = pad_vi(text(g, pg, "Hiệu chỉnh xăng: --", &brvd_bold_14, &st_muted_, 414, 280, 356, 26));
+    pad_vi(text(g, pg, "Cập nhật trong Cost Management trên Web", &brvd_bold_14, &st_muted_, 414, 314, 356, 26));
+}
+
 void View::set_health_tab(HealthTab tab) {
     health_tab_ = tab;
     for (std::size_t i = 0; i < health_group_.size(); ++i) {
@@ -474,7 +570,8 @@ void View::set_health_tab(HealthTab tab) {
 }
 void View::refresh_health() {
     const auto& c = palette(theme_);
-    for (std::size_t i = 0; i < 3; ++i) segment(health_buttons_[i], i == static_cast<std::size_t>(health_tab_));
+    for (std::size_t i = 0; i < 4; ++i) segment(health_buttons_[i], i == static_cast<std::size_t>(health_tab_));
+    refresh_web_overlays();
     if (!have_model_) return;
     const auto& m = model_;
     const int listed = m.dtc_list_ok ? m.dtc_listed : 0;
@@ -512,7 +609,7 @@ void View::refresh_health() {
     set_text(dtc_range_, range);
     const bool states[] = {dtc_page_ > 0, dtc_page_ + 1 < pages};
     for (int k = 0; k < 2; ++k) {
-        auto* button = health_buttons_[static_cast<std::size_t>(3 + k)];
+        auto* button = health_buttons_[static_cast<std::size_t>(4 + k)];
         if (states[k]) lv_obj_remove_state(button, LV_STATE_DISABLED); else lv_obj_add_state(button, LV_STATE_DISABLED);
         lv_obj_set_style_text_color(lv_obj_get_child(button, 0), color(states[k] ? c.accent : c.muted), 0);
     }
@@ -520,8 +617,8 @@ void View::refresh_health() {
     tone(ready_summary_, m.ready_summary.tone, m.ready_summary.current);
 }
 void View::health_action(int action) {
-    if (action >= 0 && action < 3) { set_health_tab(static_cast<HealthTab>(action)); return; }
-    if (action == 3) --dtc_page_; else if (action == 4) ++dtc_page_; else return;
+    if (action >= 0 && action < 4) { set_health_tab(static_cast<HealthTab>(action)); return; }
+    if (action == 4) --dtc_page_; else if (action == 5) ++dtc_page_; else return;
     refresh_health();
 }
 void View::health_event(lv_event_t* event) {
@@ -532,7 +629,9 @@ void View::health_event(lv_event_t* event) {
 void View::build_settings(lv_obj_t* p) {
     constexpr int pg = 4;
     icon(p, &brvd_ic_sliders, 16, 10, &st_icon_accent_);
-    text(p, pg, "Settings", &brvd_bold_22, &st_txt_, 38, 6, 280, 26);
+    text(p, pg, "Settings", &brvd_bold_22, &st_txt_, 38, 6, 180, 26);
+    settings_web_value_ = text(p, pg, "", &brvd_bold_14, &st_muted_, 240, 8, 544, 24, LV_TEXT_ALIGN_RIGHT);
+    lv_obj_set_style_pad_top(settings_web_value_, 4, 0);
     card(p, 16, 40, 372, 320);
     icon(p, &brvd_ic_ble, 30, 50, &st_icon_muted_);
     text(p, pg, "CONNECTIVITY", &brvd_bold_14, &st_muted_, 50, 50, 200, 16);
@@ -797,6 +896,7 @@ void View::apply_palette() {
         if (b) lv_obj_set_style_text_color(lv_obj_get_child(b, 0), color(c.accent), 0);
     header_.set_theme(theme_);
     refresh_alerts();
+    refresh_web_overlays();
 }
 
 unsigned View::tone_color(Tone t, bool current) const {
@@ -867,6 +967,137 @@ void View::set_ota_status(const char* value, Tone t, bool show_update_button) {
         else lv_obj_add_flag(ota_button_, LV_OBJ_FLAG_HIDDEN);
     }
 }
+void View::set_web_config(const WebConfig& config) {
+    web_cfg_ = config;
+    refresh_web_overlays();
+    if (have_model_) {
+        refresh_journeys();
+        if (web_cfg_.valid && web_cfg_.total_odo_km > 0 && !model_.vehicle_rows[0].current && vehicle_values_[0]) {
+            char buf[24]{};
+            std::snprintf(buf, sizeof buf, "%lu", static_cast<unsigned long>(web_cfg_.total_odo_km));
+            set_text(vehicle_values_[0], buf);
+            tone(vehicle_values_[0], Tone::Accent, true);
+        }
+    }
+}
+
+void View::refresh_web_overlays() {
+    const auto days_tone = [](bool has, int16_t d) {
+        if (!has) return Tone::Muted;
+        if (d <= 0) return Tone::Danger;
+        if (d <= 30) return Tone::Warn;
+        return Tone::Accent;
+    };
+    const auto fmt_days = [](bool has, int16_t d, char* out, std::size_t cap) {
+        if (!has) { std::snprintf(out, cap, "--"); return; }
+        if (d < 0) std::snprintf(out, cap, "Quá hạn %d ngày", -static_cast<int>(d));
+        else if (d == 0) std::snprintf(out, cap, "Hết hạn hôm nay");
+        else std::snprintf(out, cap, "Còn %d ngày", static_cast<int>(d));
+    };
+
+    const bool overdue = web_cfg_.docs_overdue();
+    const bool soon = web_cfg_.docs_soon();
+    const char* badge = overdue ? "! GIẤY TỜ" : soon ? "SẮP HẠN" : "";
+    const Tone badge_tone = overdue ? Tone::Danger : Tone::Warn;
+    if (vehicle_docs_badge_) { set_text(vehicle_docs_badge_, badge); tone(vehicle_docs_badge_, badge_tone, overdue || soon); }
+    if (health_docs_badge_) { set_text(health_docs_badge_, badge); tone(health_docs_badge_, badge_tone, overdue || soon); }
+
+    if (vehicle_console_line_) {
+        if (web_cfg_.valid && (web_cfg_.has_inspection_due || web_cfg_.has_insurance_due || web_cfg_.has_maint)) {
+            char dk[24]{}, bh[24]{}, oil[28]{}, line[96]{};
+            if (web_cfg_.has_inspection_due) std::snprintf(dk, sizeof dk, "ĐK %dd", static_cast<int>(web_cfg_.inspection_days));
+            else std::snprintf(dk, sizeof dk, "ĐK --");
+            if (web_cfg_.has_insurance_due) std::snprintf(bh, sizeof bh, "BH %dd", static_cast<int>(web_cfg_.insurance_days));
+            else std::snprintf(bh, sizeof bh, "BH --");
+            if (web_cfg_.has_maint) std::snprintf(oil, sizeof oil, "Dầu %ldkm", static_cast<long>(web_cfg_.oil_rem_km));
+            else std::snprintf(oil, sizeof oil, "Dầu --");
+            std::snprintf(line, sizeof line, "%s  |  %s  |  %s", dk, bh, oil);
+            set_text(vehicle_console_line_, line);
+            tone(vehicle_console_line_, overdue ? Tone::Danger : soon ? Tone::Warn : Tone::Accent, true);
+        } else {
+            set_text(vehicle_console_line_, "PROFILE: OWNER-CONFIGURED");
+            tone(vehicle_console_line_, Tone::Muted, false);
+        }
+    }
+
+    if (docs_insp_date_ && docs_insp_days_) {
+        char buf[32]{};
+        set_text(docs_insp_date_, web_cfg_.has_inspection_due ? web_cfg_.inspection_due : "--");
+        fmt_days(web_cfg_.has_inspection_due, web_cfg_.inspection_days, buf, sizeof buf);
+        set_text(docs_insp_days_, buf);
+        tone(docs_insp_days_, days_tone(web_cfg_.has_inspection_due, web_cfg_.inspection_days), web_cfg_.has_inspection_due);
+    }
+    if (docs_ins_date_ && docs_ins_days_) {
+        char buf[32]{};
+        set_text(docs_ins_date_, web_cfg_.has_insurance_due ? web_cfg_.insurance_due : "--");
+        fmt_days(web_cfg_.has_insurance_due, web_cfg_.insurance_days, buf, sizeof buf);
+        set_text(docs_ins_days_, buf);
+        tone(docs_ins_days_, days_tone(web_cfg_.has_insurance_due, web_cfg_.insurance_days), web_cfg_.has_insurance_due);
+    }
+    if (docs_odo_line_) {
+        char buf[48]{};
+        if (web_cfg_.valid && web_cfg_.total_odo_km > 0)
+            std::snprintf(buf, sizeof buf, "ODO đồng bộ: %lu km", static_cast<unsigned long>(web_cfg_.total_odo_km));
+        else
+            std::snprintf(buf, sizeof buf, "ODO đồng bộ: --");
+        set_text(docs_odo_line_, buf);
+    }
+    if (docs_oil_rem_ && docs_oil_bar_) {
+        char buf[32]{};
+        if (web_cfg_.has_maint) {
+            std::snprintf(buf, sizeof buf, "Còn %ld km", static_cast<long>(web_cfg_.oil_rem_km));
+            set_text(docs_oil_rem_, buf);
+            const Tone ot = web_cfg_.oil_rem_km <= 0 ? Tone::Danger : web_cfg_.oil_rem_km <= 500 ? Tone::Warn : Tone::Accent;
+            tone(docs_oil_rem_, ot, true);
+            lv_obj_set_width(docs_oil_bar_, 356 * web_cfg_.oil_pct / 100);
+            lv_obj_set_style_bg_color(docs_oil_bar_, color(tone_color(ot, true)), 0);
+        } else {
+            set_text(docs_oil_rem_, "--");
+            tone(docs_oil_rem_, Tone::Muted, false);
+            lv_obj_set_width(docs_oil_bar_, 0);
+        }
+    }
+    if (docs_tire_rem_ && docs_tire_bar_) {
+        char buf[32]{};
+        if (web_cfg_.has_maint) {
+            std::snprintf(buf, sizeof buf, "Còn %ld km", static_cast<long>(web_cfg_.tire_rem_km));
+            set_text(docs_tire_rem_, buf);
+            const Tone tt = web_cfg_.tire_rem_km <= 0 ? Tone::Danger : web_cfg_.tire_rem_km <= 500 ? Tone::Warn : Tone::Accent;
+            tone(docs_tire_rem_, tt, true);
+            lv_obj_set_width(docs_tire_bar_, 356 * web_cfg_.tire_pct / 100);
+            lv_obj_set_style_bg_color(docs_tire_bar_, color(tone_color(tt, true)), 0);
+        } else {
+            set_text(docs_tire_rem_, "--");
+            tone(docs_tire_rem_, Tone::Muted, false);
+            lv_obj_set_width(docs_tire_bar_, 0);
+        }
+    }
+    if (docs_fuel_line_) {
+        char buf[64]{};
+        if (web_cfg_.valid) {
+            std::snprintf(buf, sizeof buf, "Xăng: k=%.2f  |  %lu đ/L",
+                          static_cast<double>(web_cfg_.fuel_factor_k),
+                          static_cast<unsigned long>(web_cfg_.fuel_price_vnd));
+        } else {
+            std::snprintf(buf, sizeof buf, "Hiệu chỉnh xăng: chờ đồng bộ");
+        }
+        set_text(docs_fuel_line_, buf);
+    }
+    if (settings_web_value_) {
+        char buf[80]{};
+        if (web_cfg_.valid) {
+            std::snprintf(buf, sizeof buf, "WEB  k=%.2f  |  %lu đ/L  |  ODO %lu km",
+                          static_cast<double>(web_cfg_.fuel_factor_k),
+                          static_cast<unsigned long>(web_cfg_.fuel_price_vnd),
+                          static_cast<unsigned long>(web_cfg_.total_odo_km));
+            set_text(settings_web_value_, buf);
+            tone(settings_web_value_, Tone::Accent, true);
+        } else {
+            set_text(settings_web_value_, "");
+        }
+    }
+}
+
 void View::ota_event(lv_event_t* event) {
     auto* view = static_cast<View*>(lv_event_get_user_data(event));
     if (view && view->ota_cb_) view->ota_cb_(view->ota_ctx_);
@@ -960,6 +1191,18 @@ void View::update(const Model& m) {
     header_.update(header_status_);
     apply_metric(coolant_, m.coolant); apply_metric(voltage_, m.voltage); apply_metric(load_, m.load);
     apply_metric(trip_, m.trip_km); apply_metric(drive_time_, m.drive_time); apply_metric(fuel_rate_, m.fuel_rate);
+    if (web_cfg_.valid && m.fuel_rate.current && web_cfg_.fuel_factor_k > 0.2f &&
+        std::fabs(web_cfg_.fuel_factor_k - 1.0f) > 0.005f) {
+        const double raw_lh = std::strtod(m.fuel_rate.text.data(), nullptr);
+        if (raw_lh > 0.0) {
+            char buf[24]{};
+            std::snprintf(buf, sizeof buf, "%.1f", raw_lh * static_cast<double>(web_cfg_.fuel_factor_k));
+            set_text(fuel_rate_.value, buf);
+            std::snprintf(buf, sizeof buf, "k=%.2f", static_cast<double>(web_cfg_.fuel_factor_k));
+            set_text(fuel_rate_.tag, buf);
+            tone(fuel_rate_.tag, Tone::Accent, true);
+        }
+    }
     // Alerts: only current data can raise a level; stale/unknown values stay grey and never look "normal".
     const auto speed_t = speed_thresholds(alerts_);
     const auto rpm_t = rpm_thresholds(alerts_, m.coolant.current, m.coolant_c);
@@ -993,6 +1236,13 @@ void View::update(const Model& m) {
 
     apply_row(vin_, m.vin);
     for (std::size_t i = 0; i < kVehicleRows; ++i) apply_row(vehicle_values_[i], m.vehicle_rows[i]);
+    if (!m.vehicle_rows[0].current && web_cfg_.valid && web_cfg_.total_odo_km > 0 && vehicle_values_[0]) {
+        char buf[24]{};
+        std::snprintf(buf, sizeof buf, "%lu", static_cast<unsigned long>(web_cfg_.total_odo_km));
+        set_text(vehicle_values_[0], buf);
+        tone(vehicle_values_[0], Tone::Accent, true);
+    }
+    refresh_web_overlays();
 
     refresh_journeys();
 
