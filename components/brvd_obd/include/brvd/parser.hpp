@@ -17,8 +17,6 @@ struct Decoded {
     std::array<double, 2> values{};  // per-channel values in catalog order for this PID
     std::uint8_t value_mask{0};      // bit i set when values[i] is present
 };
-// Maximum Mode 01 payload length for a PID (0 if unknown); see payload_range() for bounds.
-std::size_t payload_length(std::uint8_t pid) noexcept;
 std::optional<Decoded> decode(const Frame& frame) noexcept;
 // Mode 09 PID 02: copies exactly 17 validated characters and a terminating NUL; false otherwise.
 bool decode_vin(const Frame& frame, std::array<char, 18>& out) noexcept;

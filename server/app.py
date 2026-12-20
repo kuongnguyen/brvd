@@ -232,7 +232,6 @@ class IngestBody(BaseModel):
     version: str = ""
     slot: str = ""
     source: str = "wifi"
-    speed_kmh: Optional[float] = None
     trips: list[str] = Field(default_factory=list)
     health: list[str] = Field(default_factory=list)
     vehicle: Optional[dict[str, Any]] = None
@@ -385,11 +384,6 @@ async def device_upload_log(
     return {"ok": True, "stored": True, "filename": fname, "size_bytes": len(encoded), "has_error": has_err}
 
 
-@app.get("/api/v1/ota/manifest", dependencies=[Depends(require_device)])
-def device_ota_manifest(current_version: str = "") -> dict[str, Any]:
-    return _ota_manifest_payload(current_version.strip())
-
-
 @app.get("/api/v1/ota/firmware", dependencies=[Depends(require_device)])
 def device_ota_firmware() -> FileResponse:
     pending = db.get_pending_ota()
@@ -517,7 +511,6 @@ def get_dashboard() -> dict[str, Any]:
             "last_device_ip": settings.get("last_device_ip", ""),
             "last_sync_source": settings.get("last_sync_source", ""),
             "masked_token": masked_token,
-            "port": config.PORT,
         },
         "gps": {
             **gps_status,
@@ -641,6 +634,20 @@ def _file_response_inline(stored_path: str, display_name: str, mime: str) -> Fil
     )
 
 
+async def _store_attachments_or_rollback(files: list[UploadFile]) -> list[tuple[str, str, str, int]]:
+    stored: list[tuple[str, str, str, int]] = []
+    try:
+        for uf in files:
+            stored.append(await _store_attachment(uf))
+    except ValueError as exc:
+        for _, sp, _, _ in stored:
+            t = _safe_child(config.ATTACHMENTS_DIR, sp)
+            if t.exists():
+                t.unlink()
+        raise HTTPException(status_code=400, detail=str(exc))
+    return stored
+
+
 @app.post("/api/expenses", dependencies=[Depends(require_admin)])
 async def post_expense(
     category: str = Form(...),
@@ -671,16 +678,7 @@ async def post_expense(
         raise HTTPException(status_code=400, detail=f"Tối đa {MAX_ATTACHMENTS_PER_EXPENSE} file cho mỗi mục chi phí.")
 
     # Validate & store all files before inserting expense; clean up if any later file fails.
-    stored: list[tuple[str, str, str, int]] = []
-    try:
-        for uf in non_empty:
-            stored.append(await _store_attachment(uf))
-    except ValueError as exc:
-        for _, sp, _, _ in stored:
-            t = _safe_child(config.ATTACHMENTS_DIR, sp)
-            if t.exists():
-                t.unlink()
-        raise HTTPException(status_code=400, detail=str(exc))
+    stored = await _store_attachments_or_rollback(non_empty)
 
     eid = db.add_expense(cat, date, title, amount_vnd, odo_val, next_due_date, note)
     for name, sp, mime, size in stored:
@@ -701,16 +699,7 @@ async def upload_expense_attachments(expense_id: int, files: list[UploadFile] = 
             status_code=400,
             detail=f"Mỗi mục chỉ cho phép tối đa {MAX_ATTACHMENTS_PER_EXPENSE} file (đang có {existing}, còn thêm được {max(0, MAX_ATTACHMENTS_PER_EXPENSE - existing)}).",
         )
-    stored: list[tuple[str, str, str, int]] = []
-    try:
-        for uf in non_empty:
-            stored.append(await _store_attachment(uf))
-    except ValueError as exc:
-        for _, sp, _, _ in stored:
-            t = _safe_child(config.ATTACHMENTS_DIR, sp)
-            if t.exists():
-                t.unlink()
-        raise HTTPException(status_code=400, detail=str(exc))
+    stored = await _store_attachments_or_rollback(non_empty)
     for name, sp, mime, size in stored:
         db.add_expense_attachment(expense_id, name, sp, mime, size)
     return {"ok": True, "added": len(stored), "total": existing + len(stored)}
@@ -734,19 +723,6 @@ def remove_attachment(att_id: int) -> dict[str, Any]:
         if t.exists():
             t.unlink()
     return {"ok": True}
-
-
-@app.get("/api/expenses/{expense_id}/attachment", dependencies=[Depends(require_admin)])
-def view_expense_attachment_legacy(expense_id: int) -> FileResponse:
-    atts = db.list_expense_attachments(expense_id)
-    if atts:
-        full = db.get_attachment(atts[0]["id"])
-        if full:
-            return _file_response_inline(full["stored_path"], full["filename"], full["mime"])
-    rec = db.get_expense(expense_id)
-    if not rec or not rec.get("attachment_path"):
-        raise HTTPException(status_code=404, detail="Khoản chi này chưa có file đính kèm.")
-    return _file_response_inline(rec["attachment_path"], rec.get("attachment_name", ""), rec.get("attachment_mime", ""))
 
 
 @app.delete("/api/expenses/{expense_id}", dependencies=[Depends(require_admin)])

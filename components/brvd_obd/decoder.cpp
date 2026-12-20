@@ -1,11 +1,6 @@
 #include "brvd/parser.hpp"
 #include "brvd/catalog.hpp"
 namespace brvd {
-std::size_t payload_length(std::uint8_t pid) noexcept {
-    std::size_t low = 0, high = 0;
-    payload_range(0x01, pid, low, high);
-    return high;
-}
 namespace {
 double percent(unsigned a) noexcept { return 100.0 * a / 255.0; }
 double trim(unsigned a) noexcept { return (static_cast<int>(a) - 128) * 100.0 / 128.0; }

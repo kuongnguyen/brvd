@@ -2,7 +2,6 @@
 // Offline UI fixtures for the Graphite Automotive view. Synthetic values only (VIN is a SAMPLE).
 #include "model.hpp"
 #include "brvd/application.hpp"
-#include <string_view>
 namespace brvd::desktop {
 struct Scene { Snapshot snapshot; TripSummary trip; };
 inline Decoded decoded(std::uint8_t pid, double a, double b = 0, std::uint8_t mask = 1) {

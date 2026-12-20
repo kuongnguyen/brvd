@@ -1540,12 +1540,7 @@
   $('#fu-price').addEventListener('input', () => { $('#fu-price').dataset.touched = '1'; updateFuelCalcPreview(); });
   $('#fu-maf').addEventListener('input', updateFuelCalcPreview);
   $('#btn-autofill-maf').addEventListener('click', () => {
-    const lastDate = data.fillups?.[0]?.date || '';
-    const sumL = (data.trips || []).reduce((acc, t) => {
-      const tDate = (t.recorded_at || '').slice(0, 10);
-      if (!lastDate || tDate > lastDate) return acc + ((t.flags & 1) ? t.fuel_ml / 1000 : 0);
-      return acc;
-    }, 0);
+    const sumL = computeBrvdFuelSinceLast();
     if (sumL <= 0) { toast('Chưa có chuyến đi mới có dữ liệu xăng BRVD.', true); return; }
     $('#fu-maf').value = sumL.toFixed(2);
     updateFuelCalcPreview();

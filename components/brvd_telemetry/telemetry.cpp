@@ -1,7 +1,6 @@
 #include "brvd/telemetry.hpp"
 namespace brvd {
 namespace {
-constexpr std::size_t kNone = 5;
 bool unavailable_status(Status status) noexcept {
     return status == Status::NoData || status == Status::Unsupported ||
            status == Status::Stopped || status == Status::UnableToConnect;

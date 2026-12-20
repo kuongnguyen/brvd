@@ -32,12 +32,11 @@ struct Model {
     // Drive
     Field speed, rpm, coolant, voltage, load, trip_km, drive_time, fuel_rate;
     double speed_kmh{0}, rpm_value{0}, coolant_c{0};   // raw values for alert evaluation; meaningful only when the Field is current
-    std::array<char, 16> connection_text{}, engine_text{}, data_text{};
     // My Vehicle
     Field vin;                                         // text = 17 chars when current
     std::array<Field, kVehicleRows> vehicle_rows{};
     // Journeys
-    Field distance, journey_time, avg_speed, fuel_used, avg_consumption, moving_time;
+    Field avg_speed, fuel_used, moving_time;
     TripRecord live_trip{};                            // this-boot trip so far (id 0); shown only when live_trip_ok
     bool live_trip_ok{false};
     const char* live_trip_state{"UNAVAILABLE"};        // why live_trip is not shown (state tag)

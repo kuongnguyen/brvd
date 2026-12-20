@@ -12,7 +12,6 @@ FIRMWARE_DIR = DATA_DIR / "firmware"
 LOGS_DIR = DATA_DIR / "logs"
 ATTACHMENTS_DIR = DATA_DIR / "attachments"
 
-HOST = os.environ.get("BRVD_HOST", "0.0.0.0")
 PORT = int(os.environ.get("BRVD_PORT", "2205"))
 
 MAX_FIRMWARE_BYTES = 3 * 1024 * 1024   # Option A dual-bank slot size: 3 MB (ota_0 / ota_1)

@@ -43,7 +43,6 @@ char* g_ring = nullptr;
 std::size_t g_ring_head = 0;
 std::size_t g_ring_tail = 0;
 std::size_t g_ring_used = 0;
-std::uint32_t g_ring_dropped = 0;
 
 std::atomic<StorageState> g_state{StorageState::Unavailable};
 wl_handle_t g_wl_handle = WL_INVALID_HANDLE;
@@ -113,9 +112,7 @@ bool contains_vin_payload(const char* line) {
 void ring_push(const char* data, std::size_t len) {
     if (!g_ring || len == 0) return;
     portENTER_CRITICAL(&g_ring_mux);
-    if (len > kRingCapacity - g_ring_used) {
-        ++g_ring_dropped;
-    } else {
+    if (len <= kRingCapacity - g_ring_used) {
         for (std::size_t i = 0; i < len; ++i) {
             g_ring[g_ring_head] = data[i];
             g_ring_head = (g_ring_head + 1) % kRingCapacity;
@@ -421,15 +418,6 @@ bool init() {
     ESP_LOGI(kTag, "VGATE_LOGGER READY path=%s size=%lu KB usb_msc=HS_OTG",
              kMountPath, static_cast<unsigned long>(part->size / 1024));
     return true;
-}
-
-void write_line(const char* tag, const char* message) {
-    if (!g_ring || !message) return;
-    if (contains_vin_payload(message)) return;
-    const unsigned long long ms = static_cast<unsigned long long>(esp_timer_get_time() / 1000);
-    char line[256];
-    const int n = std::snprintf(line, sizeof(line), "[%llu] %s: %s\n", ms, tag ? tag : "VGATE", message);
-    if (n > 0) ring_push(line, std::min<std::size_t>(static_cast<std::size_t>(n), sizeof(line) - 1));
 }
 
 void flush() {

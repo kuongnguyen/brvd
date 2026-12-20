@@ -17,7 +17,6 @@
 #include "esp_netif_sntp.h"
 #include "esp_wifi.h"
 #include "nvs.h"
-#include "nvs_flash.h"
 
 extern "C" esp_err_t brvd_wifi_init_default(void);
 

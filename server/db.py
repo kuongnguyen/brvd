@@ -501,28 +501,6 @@ class Database:
             row = conn.execute("SELECT * FROM vehicle_expenses WHERE id = ?", (expense_id,)).fetchone()
         return dict(row) if row else None
 
-    def set_expense_attachment(
-        self,
-        expense_id: int,
-        name: str,
-        path: str,
-        mime: str,
-        size: int,
-    ) -> Optional[str]:
-        with self.connect() as conn:
-            old = conn.execute("SELECT attachment_path FROM vehicle_expenses WHERE id = ?", (expense_id,)).fetchone()
-            if not old:
-                return None
-            conn.execute(
-                """
-                UPDATE vehicle_expenses
-                SET attachment_name = ?, attachment_path = ?, attachment_mime = ?, attachment_size = ?
-                WHERE id = ?
-                """,
-                (name.strip()[:160], path.strip()[:120], mime.strip()[:80], int(size), expense_id),
-            )
-            return str(old["attachment_path"] or "")
-
     def expense_dedup_exists(self, dedup_key: str) -> bool:
         if not dedup_key:
             return False
@@ -555,15 +533,6 @@ class Database:
             row = conn.execute("SELECT COUNT(*) FROM expense_attachments WHERE expense_id = ?", (expense_id,)).fetchone()
         return int(row[0]) if row else 0
 
-    def list_expense_attachments(self, expense_id: int) -> list[dict[str, Any]]:
-        with self.connect() as conn:
-            rows = conn.execute(
-                "SELECT id, expense_id, filename, mime, size_bytes, uploaded_at "
-                "FROM expense_attachments WHERE expense_id = ? ORDER BY id ASC",
-                (expense_id,),
-            ).fetchall()
-        return [dict(r) for r in rows]
-
     def get_attachment(self, att_id: int) -> Optional[dict[str, Any]]:
         with self.connect() as conn:
             row = conn.execute("SELECT * FROM expense_attachments WHERE id = ?", (att_id,)).fetchone()
@@ -582,14 +551,14 @@ class Database:
             if category:
                 rows = conn.execute(
                     "SELECT id, category, date, title, amount_vnd, odo_km, next_due_date, note, "
-                    "attachment_name, attachment_mime, attachment_size, created_at "
+                    "attachment_name, created_at "
                     "FROM vehicle_expenses WHERE category = ? ORDER BY date DESC, id DESC LIMIT ?",
                     (category, limit),
                 ).fetchall()
             else:
                 rows = conn.execute(
                     "SELECT id, category, date, title, amount_vnd, odo_km, next_due_date, note, "
-                    "attachment_name, attachment_mime, attachment_size, created_at "
+                    "attachment_name, created_at "
                     "FROM vehicle_expenses ORDER BY date DESC, id DESC LIMIT ?",
                     (limit,),
                 ).fetchall()

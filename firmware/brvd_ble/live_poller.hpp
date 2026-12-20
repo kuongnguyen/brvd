@@ -61,7 +61,6 @@ private:
     bool dtc_due() const noexcept;
 
     const brvd::IClock& clock_;
-    brvd::IObdTransport& transport_;
     brvd::Application app_;
     bool active_{false};
     bool ecu_online_{false};

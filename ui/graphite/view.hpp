@@ -11,7 +11,7 @@
 namespace brvd::gfx {
 class View {
 public:
-    static constexpr int kHeader = 48, kNav = 60, kContent = 372;
+    static constexpr int kHeader = 48, kContent = 372;
     explicit View(lv_obj_t* screen);
     ~View();
     View(const View&) = delete;
@@ -33,7 +33,6 @@ public:
         ota_cb_ = callback; ota_ctx_ = context;
     }
     void set_web_config(const WebConfig& config);
-    const WebConfig& web_config() const noexcept { return web_cfg_; }
     void set_time_text(const char* value);
     void set_wifi_status(const char* value, bool connected = false);
     // Display backlight brightness (10..100 %, step 10 %). set_brightness() is for boot-time load and never notifies.
@@ -180,7 +179,7 @@ private:
     std::array<NavContext, 2> theme_context_{};
     // styles
     lv_style_t st_bg_, st_card_, st_hero_card_, st_line_, st_txt_, st_muted_, st_accent_, st_warn_, st_track_, st_fill_,
-               st_nav_idle_, st_nav_on_, st_backing_, st_dot_, st_button_, st_icon_muted_, st_icon_accent_;
+               st_nav_idle_, st_nav_on_, st_backing_, st_button_, st_icon_muted_, st_icon_accent_;
     // widgets updated from the model
     StatusBar header_{};
     HeaderStatus header_status_{};
@@ -190,7 +189,7 @@ private:
     lv_obj_t *speed_{nullptr}, *speed_tag_{nullptr}, *rpm_{nullptr}, *rpm_tag_{nullptr}, *rpm_fill_{nullptr};
     lv_obj_t* vin_{nullptr};
     lv_obj_t *vehicle_console_line_{nullptr}, *vehicle_docs_badge_{nullptr};
-    std::array<lv_obj_t*, kVehicleRows> vehicle_values_{}, vehicle_units_{};
+    std::array<lv_obj_t*, kVehicleRows> vehicle_values_{};
     Metric distance_{}, journey_time_{}, avg_fuel_{};
     std::array<lv_obj_t*, 10> journey_buttons_{};            // 7 chart slots, older, newer, LIVE
     std::array<NavContext, 10> journey_context_{};
@@ -237,7 +236,6 @@ private:
     Tone ota_tone_{Tone::Muted};
     void (*ota_cb_)(void*){nullptr};
     void* ota_ctx_{nullptr};
-    lv_obj_t* backing_{nullptr};
     lv_point_t swipe_start_{};
     bool swipe_active_{false};
     bool swipe_fired_{false};

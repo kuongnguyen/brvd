@@ -37,12 +37,8 @@ public:
     void update(const HeaderStatus& status);
     const HeaderStatus& status() const noexcept { return status_; }
 
-    lv_obj_t* source_label() const noexcept { return source_label_; }
-    lv_obj_t* ble_icon() const noexcept { return ble_icon_; }
     lv_obj_t* ble_label() const noexcept { return ble_label_; }
-    lv_obj_t* wifi_icon() const noexcept { return wifi_icon_; }
     lv_obj_t* wifi_label() const noexcept { return wifi_label_; }
-    lv_obj_t* time_icon() const noexcept { return time_icon_; }
     lv_obj_t* time_label() const noexcept { return time_label_; }
 
     // Verifies every visible text and 18x18 icon box fits 800x48 with zero overlap.

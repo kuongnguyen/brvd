@@ -100,8 +100,8 @@ lv_obj_t* GraphiteBluetoothView::button(lv_obj_t* parent, int x, int y, int w, i
 
 void GraphiteBluetoothView::mount(lv_obj_t* home) {
     home_ = home;
-    for (auto* style : {&st_bg_, &st_card_, &st_line_, &st_txt_, &st_muted_, &st_accent_, &st_button_, &st_pressed_,
-                        &st_checked_, &st_primary_, &st_disabled_, &st_dot_})
+    for (auto* style : {&st_bg_, &st_card_, &st_line_, &st_txt_, &st_muted_, &st_button_, &st_pressed_,
+                        &st_checked_, &st_primary_, &st_disabled_})
         lv_style_init(style);
     styles_ready_ = true;
     lv_style_set_bg_opa(&st_bg_, LV_OPA_COVER);
@@ -118,8 +118,6 @@ void GraphiteBluetoothView::mount(lv_obj_t* home) {
     lv_style_set_border_width(&st_checked_, 2);
     lv_style_set_opa(&st_pressed_, LV_OPA_70);
     lv_style_set_opa(&st_disabled_, LV_OPA_40);
-    lv_style_set_bg_opa(&st_dot_, LV_OPA_COVER);
-    lv_style_set_radius(&st_dot_, LV_RADIUS_CIRCLE);
 
     screen_ = lv_obj_create(nullptr);
     lv_obj_remove_style_all(screen_);
@@ -221,7 +219,6 @@ void GraphiteBluetoothView::apply_palette() {
     lv_style_set_bg_color(&st_line_, color(c.line));
     lv_style_set_text_color(&st_txt_, color(c.text));
     lv_style_set_text_color(&st_muted_, color(c.muted));
-    lv_style_set_text_color(&st_accent_, color(c.accent));
     lv_style_set_bg_color(&st_button_, color(c.panel));
     lv_style_set_border_color(&st_button_, color(c.line));
     lv_style_set_text_color(&st_button_, color(c.accent));
@@ -230,9 +227,8 @@ void GraphiteBluetoothView::apply_palette() {
     lv_style_set_text_color(&st_primary_, color(c.bg));
     lv_style_set_bg_color(&st_checked_, color(c.panel));
     lv_style_set_border_color(&st_checked_, color(c.accent));
-    lv_style_set_bg_color(&st_dot_, color(c.accent));
-    for (auto* style : {&st_bg_, &st_card_, &st_line_, &st_txt_, &st_muted_, &st_accent_, &st_button_, &st_pressed_,
-                        &st_checked_, &st_primary_, &st_disabled_, &st_dot_})
+    for (auto* style : {&st_bg_, &st_card_, &st_line_, &st_txt_, &st_muted_, &st_button_, &st_pressed_,
+                        &st_checked_, &st_primary_, &st_disabled_})
         lv_obj_report_style_change(style);
     header_.set_theme(theme_);
 }

@@ -2,7 +2,6 @@
 #include "vgate_logger.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -420,7 +419,6 @@ bool do_ingest_once() {
 
     const esp_app_desc_t* app = esp_app_get_description();
     const esp_partition_t* running = esp_ota_get_running_partition();
-    const char* src = "wifi";
 
     auto build_payload = [&](const char* source_label) {
         VehicleSnapshot vs{};
@@ -477,7 +475,7 @@ bool do_ingest_once() {
         copy_str(g_active_base, sizeof(g_active_base), g_lan_url);
     } else {
         std::snprintf(url, sizeof(url), "%s/api/v1/ingest", g_wan_url);
-        src = "tunnel";
+        const char* src = "tunnel";
         code = http_post_json(url, build_payload(src), 8000, resp);
         if (code == 200) {
             copy_str(g_active_base, sizeof(g_active_base), g_wan_url);

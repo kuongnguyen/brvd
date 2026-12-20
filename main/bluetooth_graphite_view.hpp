@@ -25,7 +25,6 @@ public:
     void set_theme(gfx::Theme theme);
     void set_header_status(const gfx::HeaderStatus& status);
     void set_badges(const char* source, const char* ble, const char* obd);
-    const gfx::StatusBar& status_bar() const noexcept { return header_; }
     void update(std::uint32_t now);
     bool simulated_mode() const { return manager.simulated(); }
     bool has_saved_peer() const { return manager.has_saved_peer(); }
@@ -65,8 +64,8 @@ private:
     unsigned first_{};
     std::uint32_t last_{};
     // styles shared by every widget so a theme change only has to update the style values
-    lv_style_t st_bg_, st_card_, st_line_, st_txt_, st_muted_, st_accent_, st_button_, st_pressed_, st_checked_,
-        st_primary_, st_disabled_, st_dot_;
+    lv_style_t st_bg_, st_card_, st_line_, st_txt_, st_muted_, st_button_, st_pressed_, st_checked_,
+        st_primary_, st_disabled_;
     bool styles_ready_{};
 };
 }

@@ -94,7 +94,7 @@ View::Metric View::metric(lv_obj_t* parent, int page, int x, int y, int w, int h
 View::View(lv_obj_t* screen) : screen_(screen) {
     labels_.reserve(160);
     for (auto* style : {&st_bg_, &st_card_, &st_hero_card_, &st_line_, &st_txt_, &st_muted_, &st_accent_, &st_warn_,
-                        &st_track_, &st_fill_, &st_nav_idle_, &st_nav_on_, &st_backing_, &st_dot_, &st_button_,
+                        &st_track_, &st_fill_, &st_nav_idle_, &st_nav_on_, &st_backing_, &st_button_,
                         &st_icon_muted_, &st_icon_accent_})
         lv_style_init(style);
     lv_style_set_image_recolor_opa(&st_icon_muted_, LV_OPA_COVER);
@@ -108,7 +108,6 @@ View::View(lv_obj_t* screen) : screen_(screen) {
     lv_style_set_bg_opa(&st_nav_idle_, LV_OPA_TRANSP); lv_style_set_radius(&st_nav_idle_, 8);
     lv_style_set_bg_opa(&st_nav_on_, LV_OPA_COVER);
     lv_style_set_bg_opa(&st_backing_, LV_OPA_COVER); lv_style_set_radius(&st_backing_, 10);
-    lv_style_set_bg_opa(&st_dot_, LV_OPA_COVER); lv_style_set_radius(&st_dot_, LV_RADIUS_CIRCLE);
     lv_style_set_bg_opa(&st_button_, LV_OPA_COVER); lv_style_set_radius(&st_button_, 8); lv_style_set_border_width(&st_button_, 1);
 
     lv_obj_add_style(screen_, &st_bg_, 0);
@@ -143,7 +142,7 @@ View::View(lv_obj_t* screen) : screen_(screen) {
 View::~View() {
     if (root_) lv_obj_delete(root_);
     for (auto* style : {&st_bg_, &st_card_, &st_hero_card_, &st_line_, &st_txt_, &st_muted_, &st_accent_, &st_warn_,
-                        &st_track_, &st_fill_, &st_nav_idle_, &st_nav_on_, &st_backing_, &st_dot_, &st_button_,
+                        &st_track_, &st_fill_, &st_nav_idle_, &st_nav_on_, &st_backing_, &st_button_,
                         &st_icon_muted_, &st_icon_accent_})
         lv_style_reset(style);
 }
@@ -255,7 +254,7 @@ void View::build_vehicle(lv_obj_t* p) {
     icon(p, &brvd_ic_car, 30, 50, &st_icon_muted_);
     text(p, pg, "VEHICLE PROFILE", &brvd_bold_14, &st_muted_, 50, 50, 200, 16);
     text(p, pg, "Honda BR-V", &brvd_bold_22, &st_txt_, 30, 68, 340, 26);
-    backing_ = box(p, 28, 102, 360, 183, &st_backing_);
+    box(p, 28, 102, 360, 183, &st_backing_);
     auto* image = lv_image_create(p);
     lv_image_set_src(image, &brvd_car_photo);
     lv_obj_set_pos(image, 38, 108);
@@ -270,7 +269,7 @@ void View::build_vehicle(lv_obj_t* p) {
         if (i > 0) box(p, 426, y - 3, 344, 1, &st_line_);
         text(p, pg, kVehicleRowNames[i], &brvd_bold_16, &st_txt_, 426, y + 6, 160, 20);
         vehicle_values_[i] = text(p, pg, "--", &brvd_bold_16, &st_txt_, 570, y + 6, 150, 20, LV_TEXT_ALIGN_RIGHT);
-        vehicle_units_[i] = text(p, pg, kVehicleRowUnits[i], &brvd_bold_14, &st_muted_, 724, y + 8, 44, 18);
+        text(p, pg, kVehicleRowUnits[i], &brvd_bold_14, &st_muted_, 724, y + 8, 44, 18);
     }
 }
 
@@ -856,12 +855,11 @@ void View::apply_palette() {
     lv_style_set_text_color(&st_nav_idle_, color(c.muted));
     lv_style_set_bg_color(&st_nav_on_, color(c.panel)); lv_style_set_text_color(&st_nav_on_, color(c.accent));
     lv_style_set_bg_color(&st_backing_, color(c.photo_back));
-    lv_style_set_bg_color(&st_dot_, color(c.accent));
     lv_style_set_bg_color(&st_button_, color(c.panel)); lv_style_set_border_color(&st_button_, color(c.line));
     lv_style_set_image_recolor(&st_icon_muted_, color(c.muted));
     lv_style_set_image_recolor(&st_icon_accent_, color(c.accent));
     for (auto* style : {&st_bg_, &st_card_, &st_hero_card_, &st_line_, &st_txt_, &st_muted_, &st_accent_, &st_warn_,
-                        &st_track_, &st_fill_, &st_nav_idle_, &st_nav_on_, &st_backing_, &st_dot_, &st_button_,
+                        &st_track_, &st_fill_, &st_nav_idle_, &st_nav_on_, &st_backing_, &st_button_,
                         &st_icon_muted_, &st_icon_accent_})
         lv_obj_report_style_change(style);
     for (std::size_t i = 0; i < nav_icons_.size(); ++i)

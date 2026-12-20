@@ -12,7 +12,7 @@ constexpr std::uint32_t kNextRangeMask = 0x00000001u;    // Bit 0 of a support b
 } // namespace
 
 LivePoller::LivePoller(const brvd::IClock& clock, brvd::IObdTransport& transport) noexcept
-    : clock_(clock), transport_(transport), app_(clock, transport) {
+    : clock_(clock), app_(clock, transport) {
     app_.configure(brvd::Source::Live, brvd::HeaderMode::CanHeaders, 0, kLiveRequestTimeoutMs);
 }
 

@@ -64,14 +64,6 @@ const std::array<ChannelInfo, kChannelCount> kChannels{{
     {"Relative throttle position", Unit::Percent, 0x6c, Tier::Slow},
     {"Fuel system A use", Unit::Percent, 0x9f, Tier::Slow},
 }};
-const char* unit_text(Unit unit) noexcept {
-    switch (unit) {
-    case Unit::Percent: return "%"; case Unit::Celsius: return "\xc2\xb0" "C"; case Unit::Rpm: return "rpm";
-    case Unit::Kmh: return "km/h"; case Unit::KiloPascal: return "kPa"; case Unit::GramsPerSecond: return "g/s";
-    case Unit::Volt: return "V"; case Unit::Degrees: return "\xc2\xb0"; case Unit::Seconds: return "s";
-    case Unit::Kilometers: return "km"; case Unit::Ratio: return ""; default: return "";
-    }
-}
 const ChannelInfo& channel_info(Ch channel) noexcept { return kChannels[static_cast<std::size_t>(channel)]; }
 void channel_range(std::uint8_t pid, std::size_t& first, std::size_t& count) noexcept {
     first = 0; count = 0;

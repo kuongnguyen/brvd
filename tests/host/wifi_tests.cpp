@@ -48,7 +48,6 @@ int g_wifi_init_fail_remaining = 0;
 wifi_ps_type_t g_last_ps = WIFI_PS_NONE;
 bool g_wifi_started = false;
 bool g_connect_called = false;
-bool g_disconnect_called = false;
 wifi_sta_config_t g_last_sta_cfg{};
 std::vector<wifi_ap_record_t> g_scan_records;
 int g_connected_rssi = -51;
@@ -179,7 +178,6 @@ esp_err_t esp_wifi_connect() {
     return ESP_OK;
 }
 esp_err_t esp_wifi_disconnect() {
-    g_disconnect_called = true;
     return ESP_OK;
 }
 esp_err_t esp_wifi_scan_start(const wifi_scan_config_t*, bool) {
@@ -209,7 +207,6 @@ struct FakeTransport final : brvd::wifi::StationTransport {
     brvd::wifi::Credentials last_creds{};
     brvd::wifi::Status current{};
     unsigned starts{};
-    unsigned disconnects{};
 
     void start(const brvd::wifi::Credentials& credentials, std::uint32_t) override {
         last_creds = credentials;
@@ -219,7 +216,6 @@ struct FakeTransport final : brvd::wifi::StationTransport {
     }
     brvd::wifi::Status poll(std::uint32_t) override { return current; }
     void disconnect() override {
-        ++disconnects;
         current.link = brvd::wifi::Link::Disconnected;
         current.ip[0] = '\0';
     }
@@ -255,7 +251,6 @@ struct FakeStore final : brvd::wifi::CredentialStore {
 
 brvd::wifi::Radio g_fake_wifi_radio = brvd::wifi::Radio::Ready;
 std::vector<brvd::wifi::Network> g_fake_networks;
-unsigned g_fake_scans = 0;
 
 brvd::wifi::Page fake_wifi_read(unsigned first) {
     brvd::wifi::Page p{};
@@ -266,7 +261,7 @@ brvd::wifi::Page fake_wifi_read(unsigned first) {
     }
     return p;
 }
-void fake_wifi_scan() { ++g_fake_scans; g_fake_wifi_radio = brvd::wifi::Radio::Scanning; }
+void fake_wifi_scan() { g_fake_wifi_radio = brvd::wifi::Radio::Scanning; }
 void fake_wifi_enable(bool en) { g_fake_wifi_radio = en ? brvd::wifi::Radio::Ready : brvd::wifi::Radio::Disabled; }
 
 void test_password_and_ict_time() {
@@ -419,14 +414,7 @@ void test_esp_driver_and_privacy() {
     require(g_wifi_started && g_last_ps == WIFI_PS_MIN_MODEM, "MIN_MODEM power save for BLE coexistence");
     require(brvd_wifi_discovery().read(0).radio == Radio::Ready, "driver ready");
 
-    // Step 2: request scan; mock esp_wifi_scan_start fires WIFI_EVENT_SCAN_DONE, next worker tick harvests APs.
-    g_worker_steps_left = 2;
-    g_before_step = []() { brvd_wifi_discovery().scan(); };
-    try {
-        // Re-entering worker is only for testing; instead drive scan + connect inside a single 3-step run!
-    } catch (...) {}
-
-    // Reset and run a single clean 3-step worker session covering init -> scan -> harvest -> connect -> GOT_IP -> SNTP.
+    // Step 2: run a single clean worker session covering scan -> harvest -> connect -> GOT_IP -> SNTP.
     constexpr char kSecret[] = "SuperSecret#PSK2026";
     static int phase = 0;
     phase = 0;

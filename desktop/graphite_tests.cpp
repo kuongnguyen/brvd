@@ -305,7 +305,7 @@ int main(int argc, char** argv) try {
             view.update(drive(76, 3600, 86)); host.render();
             require(view.speed_level() == gfx::Level::Caution && view.rpm_level() == gfx::Level::Caution, "levels caution");
             require(text_is(view.speed_object(), p.warn) && text_is(view.rpm_object(), p.warn), "amber colours");
-            capture(host, theme == gfx::Theme::Dark ? "alert-caution" : "alert-caution", gfx::Page::Drive, theme);
+            capture(host, "alert-caution", gfx::Page::Drive, theme);
             view.update(drive(82, 5200, 86)); host.render();
             require(view.speed_level() == gfx::Level::Alarm && view.rpm_level() == gfx::Level::Alarm, "levels alarm");
             require(text_is(view.speed_object(), p.danger) && text_is(view.rpm_object(), p.danger), "red colours");

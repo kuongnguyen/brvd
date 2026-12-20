@@ -50,7 +50,6 @@ def evaluate_health(latest: Optional[dict[str, Any]]) -> dict[str, Any]:
             "advice": ["Kết nối xe với Vgate iCar Pro và hoàn thành một chuyến đi >= 0.2 km hoặc >= 60 s."],
             "mil": "--",
             "dtc_codes": [],
-            "dtc_details": [],
             "readiness_done": None,
             "readiness_total": None,
             "readiness_ok": False,
@@ -96,10 +95,8 @@ def evaluate_health(latest: Optional[dict[str, Any]]) -> dict[str, Any]:
 
     score = max(0, min(100, score))
 
-    dtc_details = []
     for code in dtc_codes:
         desc, hint = DTC_DICTIONARY.get(code, ("Mã lỗi OBD-II", "Đưa xe tới gara có máy chẩn đoán để kiểm tra chi tiết mã này."))
-        dtc_details.append({"code": code, "description": desc, "hint": hint})
         advice.append(f"{code} ({desc}): {hint}")
 
     if mil_on or dtc_codes:
@@ -142,7 +139,6 @@ def evaluate_health(latest: Optional[dict[str, Any]]) -> dict[str, Any]:
         "advice": advice,
         "mil": mil_raw,
         "dtc_codes": dtc_codes,
-        "dtc_details": dtc_details,
         "readiness_done": rd_done,
         "readiness_total": rd_total,
         "readiness_ok": readiness_ok,

@@ -11,7 +11,6 @@
 namespace brvd {
 enum class Unit : std::uint8_t { None, Percent, Celsius, Rpm, Kmh, KiloPascal, GramsPerSecond,
                                  Volt, Degrees, Seconds, Kilometers, Ratio };
-const char* unit_text(Unit unit) noexcept;
 // Core: polled every cycle (2000 ms freshness). Fast: 8000 ms (tuned from Honda BR-V live drive logs where
 // 30 extended PIDs refresh Fast channels every ~5-5.5 s). Slow: 30000 ms.
 enum class Tier : std::uint8_t { Core, Fast, Slow };

@@ -16,9 +16,6 @@ enum class StorageState {
 // Safe to call once at boot; returns false if flash/USB init fails (app continues normally).
 bool init();
 
-// Explicit formatted log entry written directly to the current Vgate session file (if mounted).
-void write_line(const char* tag, const char* message);
-
 // Flushes buffered log lines and fsyncs FAT metadata to flash (also called periodically by writer_task).
 void flush();
 

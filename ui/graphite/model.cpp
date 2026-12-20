@@ -119,13 +119,6 @@ Model present(const Snapshot& snapshot, const TripSummary& trip) noexcept {
         m.fuel_rate = Field{}; m.fuel_rate.current = true; m.fuel_rate.state = "VALID"; number(m.fuel_rate, *trip.rate_lph, 1);
     } else absent(m.fuel_rate, c ? "UNAVAILABLE" : "DISCONNECTED");
 
-    std::snprintf(m.connection_text.data(), m.connection_text.size(), "%s",
-                  m.live ? (c ? "BLE LIVE" : "BLE OFF") : (c ? "MOCK LINK" : "MOCK OFF"));
-    std::snprintf(m.engine_text.data(), m.engine_text.size(), "%s",
-                  !m.rpm.current ? "--" : rpm.value >= kEngineRunningRpm ? "RUN" : "OFF");
-    const bool any = m.speed.current || m.rpm.current || m.coolant.current || m.voltage.current;
-    std::snprintf(m.data_text.data(), m.data_text.size(), "%s", !m.live ? "SIMULATED" : any ? "LIVE" : "NO DATA");
-
     // My Vehicle
     if (snapshot.vin.validity == Validity::Valid && c) {
         m.vin = Field{}; m.vin.current = true; m.vin.state = "VALID"; put(m.vin, snapshot.vin.text.data());
@@ -145,7 +138,6 @@ Model present(const Snapshot& snapshot, const TripSummary& trip) noexcept {
     m.live_trip = make_record(0, trip);
     m.live_trip_ok = c && m.speed.current;
     m.live_trip_state = !c ? "DISCONNECTED" : state_of(speed, c, is_current(speed, c));
-    m.distance = m.trip_km; m.journey_time = m.drive_time;
     if (c && trip.moving_s >= 10.0) {
         m.avg_speed = Field{}; m.avg_speed.current = true; m.avg_speed.state = "VALID";
         number(m.avg_speed, trip.distance_km / (trip.moving_s / 3600.0), 1);
@@ -153,9 +145,6 @@ Model present(const Snapshot& snapshot, const TripSummary& trip) noexcept {
     if (c && trip.fuel_available) {
         m.fuel_used = Field{}; m.fuel_used.current = true; m.fuel_used.state = "VALID"; number(m.fuel_used, trip.fuel_l, 2);
     } else absent(m.fuel_used, c ? "UNAVAILABLE" : "DISCONNECTED");
-    if (c && trip.avg_valid) {
-        m.avg_consumption = Field{}; m.avg_consumption.current = true; m.avg_consumption.state = "VALID"; number(m.avg_consumption, trip.avg_l100, 1);
-    } else absent(m.avg_consumption, c ? "UNAVAILABLE" : "DISCONNECTED");
     if (c && speed.has_history) {
         m.moving_time = Field{}; m.moving_time.current = true; m.moving_time.state = "VALID"; format_duration(trip.moving_s, m.moving_time.text);
     } else absent(m.moving_time, c ? "UNAVAILABLE" : "DISCONNECTED");

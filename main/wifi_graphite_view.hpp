@@ -24,7 +24,6 @@ public:
     void set_theme(gfx::Theme theme);
     void set_header_status(const gfx::HeaderStatus& status);
     void set_badges(const char* source, const char* ble, const char* obd);
-    const gfx::StatusBar& status_bar() const noexcept { return header_; }
     void update(std::uint32_t now);
 
     bool connected() const noexcept { return manager_.enabled() && manager_.state() == Link::Connected; }
@@ -42,12 +41,9 @@ public:
     lv_obj_t* previous_button() const noexcept { return previous_button_; }
     lv_obj_t* next_button() const noexcept { return next_button_; }
     lv_obj_t* back_button() const noexcept { return back_button_; }
-    lv_obj_t* password_button() const noexcept { return password_button_; }
     lv_obj_t* forget_button() const noexcept { return forget_button_; }
     lv_obj_t* action_button() const noexcept { return action_button_; }
     lv_obj_t* show_hide_button() const noexcept { return show_button_; }
-    lv_obj_t* clear_button() const noexcept { return clear_button_; }
-    lv_obj_t* keyboard_matrix() const noexcept { return keyboard_; }
     bool keyboard_open() const noexcept { return keyboard_open_; }
     bool password_visible() const noexcept { return show_password_; }
     const char* password_buffer() const noexcept { return password_; }
@@ -94,7 +90,7 @@ private:
     char password_[kMaxPassLen + 1]{};
     std::size_t password_len_{};
     lv_style_t st_bg_, st_card_, st_line_, st_txt_, st_muted_, st_accent_, st_button_, st_pressed_, st_checked_,
-        st_primary_, st_disabled_, st_dot_;
+        st_primary_, st_disabled_;
     bool styles_ready_{};
 };
 

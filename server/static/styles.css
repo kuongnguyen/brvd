@@ -69,7 +69,7 @@
     --gfx-photo-light: #b6c6d0;
     --gfx-term-light: #0d1d29;
 
-    /* Unified geometric automotive font stack (offline-safe; drop Montserrat .woff2 in /static/fonts later if desired) */
+    /* Unified geometric automotive font stack (self-hosted Montserrat .woff2 in /static/fonts) */
     --gfx-font-sans: "Montserrat", "Inter", "Segoe UI Variable Display", "Segoe UI", ui-sans-serif, -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
     --gfx-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 

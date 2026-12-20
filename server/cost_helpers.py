@@ -8,7 +8,7 @@ import re
 from datetime import datetime
 from typing import Any, Optional
 
-MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 10 MB
+from .config import MAX_ATTACHMENT_BYTES
 
 # Allowed extensions -> (canonical ext, canonical mime)
 ALLOWED_EXTENSIONS = {
@@ -105,7 +105,7 @@ def _parse_date_iso(raw: Any) -> tuple[str, str]:
     ):
         try:
             dt = datetime.strptime(s, fmt)
-            disp = dt.strftime("%Y-%m-%d %H:%M") if ("%" in fmt and "H" in fmt) else dt.strftime("%Y-%m-%d")
+            disp = dt.strftime("%Y-%m-%d %H:%M") if "H" in fmt else dt.strftime("%Y-%m-%d")
             return dt.strftime("%Y-%m-%d"), disp
         except ValueError:
             continue
