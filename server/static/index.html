@@ -2,10 +2,15 @@
 <html lang="vi">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#060f17" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="BRVD" />
   <title>BRVD — Graphite Automotive Web Console</title>
-  <link rel="stylesheet" href="/static/styles.css?v=11" />
+  <link rel="stylesheet" href="/static/styles.css?v=12" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
 </head>
 <body>
@@ -141,43 +146,69 @@
           </div>
 
           <div class="topbar-actions">
-            <span id="hdr-sync-pill" class="gfx-pill gfx-num hide-xs">
+            <span id="hdr-sync-pill" class="gfx-pill gfx-num hide-below-lg">
               <span class="brand-dot" aria-hidden="true"></span>
               <span id="hdr-sync-text">Chưa đồng bộ</span>
             </span>
             <span id="hdr-fw-pill" class="gfx-pill gfx-num hide-below-xl">FW --</span>
-            <div class="theme-switch" role="group" aria-label="Chế độ màu">
+            <div class="theme-switch hide-below-lg" role="group" aria-label="Chế độ màu">
               <button type="button" data-theme-opt="dark" aria-pressed="true" title="Dark">Dark</button>
               <button type="button" data-theme-opt="light" aria-pressed="false" title="Light">Light</button>
               <button type="button" data-theme-opt="auto" aria-pressed="false" title="Auto">Auto</button>
             </div>
-            <button type="button" id="btn-quick-fuel-mobile" class="gfx-btn gfx-btn-primary hide-from-lg" aria-label="Thêm nhanh chi phí nhiên liệu">+ Xăng</button>
-            <button type="button" id="btn-refresh" class="gfx-btn">Làm mới</button>
-            <button type="button" id="btn-logout" class="gfx-btn gfx-btn-ghost">Thoát</button>
-          </div>
-        </div>
+            <button type="button" id="btn-refresh" data-action="refresh" class="gfx-btn hide-below-lg">Làm mới</button>
+            <button type="button" id="btn-logout" data-action="logout" class="gfx-btn gfx-btn-ghost hide-below-lg">Thoát</button>
 
-        <!-- Mobile Horizontal Scrollable Pill Nav -->
-        <div class="mobile-nav-wrap">
-          <div class="mobile-tablist" role="tablist" aria-label="Phân hệ quản trị (mobile)">
-            <button type="button" role="tab" aria-selected="true" class="m-tab" data-panel="overview">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg><span>Tổng quan</span>
+            <!-- Compact Mobile Top Actions (Refresh + Native Popover Menu) -->
+            <button type="button" data-action="refresh" class="gfx-icon-btn hide-from-lg" aria-label="Làm mới dữ liệu">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
             </button>
-            <button type="button" role="tab" aria-selected="false" class="m-tab" data-panel="journeys">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg><span>Hành trình</span>
+            <button type="button" id="btn-mobile-more" class="gfx-icon-btn hide-from-lg" popovertarget="mobile-more-menu" popovertargetaction="toggle" aria-controls="mobile-more-menu" aria-label="Mở menu hệ thống &amp; cài đặt">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="5" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="19" r="1.4" fill="currentColor"/></svg>
             </button>
-            <button type="button" role="tab" aria-selected="false" class="m-tab" data-panel="fuel">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2"/></svg><span>Chi phí</span>
-            </button>
-            <button type="button" role="tab" aria-selected="false" class="m-tab" data-panel="health">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h4l2-6 4 12 2-6h6"/></svg><span>Sức khỏe</span>
-            </button>
-            <button type="button" role="tab" aria-selected="false" class="m-tab" data-panel="sync">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/></svg><span>Đồng bộ</span>
-            </button>
-            <button type="button" role="tab" aria-selected="false" class="m-tab" data-panel="ota">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>OTA</span>
-            </button>
+
+            <!-- Native Popover Menu for Mobile Secondary Screens & Settings -->
+            <div id="mobile-more-menu" class="mobile-more-popover" popover="auto" aria-label="Menu hệ thống và cài đặt">
+              <div class="gfx-surface stack-sm" style="margin-bottom:8px;">
+                <div class="flex-between">
+                  <span class="flex-row text-xs font-bold" style="gap:6px;">
+                    <span class="brand-dot" aria-hidden="true"></span>
+                    <span>ESP32-P4</span>
+                  </span>
+                  <span id="m-more-fw" class="gfx-pill gfx-pill-accent gfx-num" style="padding:2px 8px;">FW --</span>
+                </div>
+                <div class="flex-between text-xs gfx-muted gfx-num">
+                  <span>Đồng bộ gần nhất</span>
+                  <strong id="m-more-sync" style="color:var(--gfx-text);">--</strong>
+                </div>
+              </div>
+
+              <p class="nav-group-title" style="padding:6px 8px 4px;">Hệ thống</p>
+              <button type="button" class="m-menu-item" data-panel="sync">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
+                <span>Đồng bộ &amp; Log</span>
+              </button>
+              <button type="button" class="m-menu-item" data-panel="ota">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                <span>Firmware OTA</span>
+              </button>
+
+              <div class="divider-top" style="margin-top:8px;">
+                <p class="gfx-micro-label" style="margin-bottom:6px;">Giao diện</p>
+                <div class="theme-switch w-full" role="group" aria-label="Chế độ màu (mobile)" style="justify-content:space-between;">
+                  <button type="button" data-theme-opt="dark" aria-pressed="true" style="flex:1;justify-content:center;">Dark</button>
+                  <button type="button" data-theme-opt="light" aria-pressed="false" style="flex:1;justify-content:center;">Light</button>
+                  <button type="button" data-theme-opt="auto" aria-pressed="false" style="flex:1;justify-content:center;">Auto</button>
+                </div>
+              </div>
+
+              <div class="divider-top" style="margin-top:8px;">
+                <button type="button" data-action="logout" class="m-menu-item m-menu-danger">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+                  <span>Đăng xuất</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </header>
@@ -364,7 +395,7 @@
                 <span class="icon-well" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg></span>
                 <div><h2 class="section-title">Nhật ký hành trình</h2><p class="text-xs gfx-muted">Đồng bộ từ <code>/logs/journeys.csv</code> (<code>J1</code>).</p></div>
               </div>
-              <div class="flex-row" role="group" aria-label="Lọc loại hành trình">
+              <div class="flex-row chip-scroll-row" role="group" aria-label="Lọc loại hành trình">
                 <button type="button" data-filter="all" aria-pressed="true" class="gfx-filter-btn">Tất cả</button>
                 <button type="button" data-filter="city" aria-pressed="false" class="gfx-filter-btn">Đô thị / Kẹt xe</button>
                 <button type="button" data-filter="highway" aria-pressed="false" class="gfx-filter-btn">Đường trường</button>
@@ -497,7 +528,7 @@
                   <button type="button" id="btn-cost-reset-filter" class="gfx-btn" style="padding:4px 10px;">Đặt lại</button>
                 </div>
               </div>
-              <div class="flex-row" role="group" aria-label="Khoảng thời gian nhanh">
+              <div class="flex-row chip-scroll-row" role="group" aria-label="Khoảng thời gian nhanh">
                 <button type="button" data-cost-range="all" aria-pressed="true" class="gfx-filter-btn">Tất cả</button>
                 <button type="button" data-cost-range="this_month" aria-pressed="false" class="gfx-filter-btn">Tháng này</button>
                 <button type="button" data-cost-range="last_month" aria-pressed="false" class="gfx-filter-btn">Tháng trước</button>
@@ -533,7 +564,7 @@
             </article>
 
             <!-- Category Sub-Tabs -->
-            <div class="flex-row" role="group" aria-label="Chọn nhóm chi phí">
+            <div class="flex-row chip-scroll-row" role="group" aria-label="Chọn nhóm chi phí">
               <button type="button" data-cost-tab="all" aria-pressed="true" class="gfx-filter-btn">Tổng hợp</button>
               <button type="button" data-cost-tab="fuel" aria-pressed="false" class="gfx-filter-btn">Nhiên liệu</button>
               <button type="button" data-cost-tab="toll" aria-pressed="false" class="gfx-filter-btn">Phí đường bộ</button>
@@ -836,6 +867,31 @@
         </section>
       </main>
     </div>
+
+    <!-- ==================== MOBILE FLOATING PILL NAV (omnicash-style) ==================== -->
+    <nav class="mobile-pill-dock hide-from-lg" aria-label="Điều hướng chính (mobile)">
+      <div class="mobile-pill-bar" role="tablist" aria-label="Màn hình chính">
+        <button type="button" role="tab" aria-selected="true" aria-current="page" aria-controls="panel-overview" class="pill-tab" data-panel="overview">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+          <span>Tổng quan</span>
+        </button>
+        <button type="button" role="tab" aria-selected="false" aria-controls="panel-journeys" class="pill-tab" data-panel="journeys">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>
+          <span>Hành trình</span>
+        </button>
+        <button type="button" id="btn-quick-fuel-mobile" class="pill-fab" aria-label="Thêm nhanh chi phí nhiên liệu">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+        </button>
+        <button type="button" role="tab" aria-selected="false" aria-controls="panel-fuel" class="pill-tab" data-panel="fuel">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M6 12h.01M18 12h.01"/></svg>
+          <span>Chi phí</span>
+        </button>
+        <button type="button" role="tab" aria-selected="false" aria-controls="panel-health" class="pill-tab" data-panel="health">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/><path d="M3.22 12H9.5l1.5-3 2 6 1.5-3h6.28"/></svg>
+          <span>Sức khỏe</span>
+        </button>
+      </div>
+    </nav>
   </div>
 
   <!-- DIALOG: TRIP EDITOR -->
@@ -975,6 +1031,6 @@
   </dialog>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-  <script src="/static/app.js?v=13"></script>
+  <script src="/static/app.js?v=14"></script>
 </body>
 </html>

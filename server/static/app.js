@@ -68,13 +68,24 @@
     return payload;
   }
 
-  // ---- Theme Switcher ----
+  // ---- Theme Switcher (+ mobile status bar theme-color sync) ----
   const metaTheme = $('meta[name="color-scheme"]');
+  const metaThemeColor = $('meta[name="theme-color"]');
+  const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+  function syncThemeColor(mode) {
+    if (!metaThemeColor) return;
+    const isDark = mode === 'dark' || (mode === 'auto' && darkQuery.matches);
+    metaThemeColor.setAttribute('content', isDark ? '#060f17' : '#e7eef2');
+  }
   function setTheme(mode) {
     metaTheme.setAttribute('content', mode === 'auto' ? 'light dark' : mode);
+    syncThemeColor(mode);
     localStorage.setItem('brvd_theme', mode);
     $$('[data-theme-opt]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.themeOpt === mode)));
   }
+  darkQuery.addEventListener('change', () => {
+    if ((localStorage.getItem('brvd_theme') || 'dark') === 'auto') syncThemeColor('auto');
+  });
   $$('[data-theme-opt]').forEach((b) => b.addEventListener('click', () => setTheme(b.dataset.themeOpt)));
   setTheme(localStorage.getItem('brvd_theme') || 'dark');
 
@@ -89,14 +100,27 @@
   };
 
   const panels = $$('[role="tabpanel"]');
+  const mobileMoreMenu = $('#mobile-more-menu');
+  const btnMobileMore = $('#btn-mobile-more');
+  function closeMobileMore() {
+    if (mobileMoreMenu && typeof mobileMoreMenu.hidePopover === 'function') {
+      try { if (mobileMoreMenu.matches(':popover-open')) mobileMoreMenu.hidePopover(); } catch { /* ignore */ }
+    }
+  }
   function selectPanel(key, focusDesktop = false) {
+    closeMobileMore();
     withTransition(() => {
       $$('[data-panel]').forEach((b) => {
         const on = b.dataset.panel === key;
-        b.setAttribute('aria-selected', String(on));
-        b.setAttribute('tabindex', on ? '0' : '-1');
+        if (b.getAttribute('role') === 'tab') {
+          b.setAttribute('aria-selected', String(on));
+          b.setAttribute('tabindex', on ? '0' : '-1');
+        }
+        if (on) b.setAttribute('aria-current', 'page');
+        else b.removeAttribute('aria-current');
         if (on && focusDesktop && b.closest('#desktop-tablist')) b.focus();
       });
+      if (btnMobileMore) btnMobileMore.classList.toggle('is-active', key === 'sync' || key === 'ota');
       panels.forEach((p) => {
         if (p.id === `panel-${key}`) p.removeAttribute('hidden');
         else p.setAttribute('hidden', 'until-found');
@@ -106,6 +130,10 @@
         $('#page-hdr-title').textContent = m.title;
         $('#page-hdr-sub').textContent = m.sub;
         $('#page-hdr-icon').innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">${m.icon}</svg>`;
+      }
+      // On mobile tab switch, scroll cleanly back to top so new screen starts cleanly
+      if (window.innerWidth < 1024 && window.scrollY > 40) {
+        window.scrollTo({ top: 0, behavior: 'auto' });
       }
     });
   }
@@ -124,16 +152,40 @@
   });
   panels.forEach((p) => p.addEventListener('beforematch', () => selectPanel(p.id.replace('panel-', ''))));
 
-  // ---- Dialogs + fallback ----
-  $$('dialog.gfx-dialog').forEach((dlg) => {
-    if (!('closedBy' in HTMLDialogElement.prototype)) {
-      dlg.addEventListener('click', (e) => {
-        const r = dlg.getBoundingClientRect();
-        if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dlg.close();
-      });
-    }
-  });
+  // ---- Dialogs + pointer-safe light-dismiss fallback (Modern Web Guidance) ----
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    const outsideDlg = (e, dlg) => {
+      const r = dlg.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    $$('dialog.gfx-dialog[closedby="any"]').forEach((dlg) => {
+      let pressedOutside = false;
+      dlg.addEventListener('pointerdown', (e) => { pressedOutside = outsideDlg(e, dlg); });
+      dlg.addEventListener('pointerup', (e) => { if (pressedOutside && outsideDlg(e, dlg)) dlg.close(); });
+    });
+  }
   $$('[data-close]').forEach((b) => b.addEventListener('click', () => document.getElementById(b.dataset.close)?.close()));
+
+  // ---- Mobile scroll auto-hide fallback for browsers without CSS scroll-state queries ----
+  if (!CSS.supports('container-type', 'scroll-state')) {
+    const topBar = $('.topbar');
+    const pillDock = $('.mobile-pill-dock');
+    let lastY = window.scrollY;
+    window.addEventListener('scroll', () => {
+      if (window.innerWidth >= 1024) {
+        topBar?.classList.remove('is-hidden');
+        pillDock?.classList.remove('is-hidden');
+        return;
+      }
+      const maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      const y = Math.max(0, Math.min(window.scrollY, maxY));
+      if (Math.abs(y - lastY) < 6) return;
+      const hide = y > lastY && y > (topBar?.offsetHeight || 56);
+      topBar?.classList.toggle('is-hidden', hide);
+      pillDock?.classList.toggle('is-hidden', hide && y < maxY - 24);
+      lastY = y;
+    }, { passive: true });
+  }
 
   // ---- Trip Metrics ----
   function tripMetrics(t) {
@@ -202,6 +254,8 @@
     $('#hdr-fw-pill').textContent = fwText;
     $('#sb-fw-pill').textContent = fwText;
     $('#sb-sync-time').textContent = syncText;
+    if ($('#m-more-fw')) $('#m-more-fw').textContent = fwText;
+    if ($('#m-more-sync')) $('#m-more-sync').textContent = syncText;
 
     // Sidebar dynamic badges
     $('#nav-badge-trips').textContent = String(trips.length);
@@ -1225,8 +1279,15 @@
       showApp();
     } catch (err) { $('#login-error').textContent = err.message; $('#login-error').hidden = false; }
   });
-  $('#btn-logout').addEventListener('click', async () => { await fetch('/api/auth/logout', { method: 'POST' }); showLogin(); });
-  $('#btn-refresh').addEventListener('click', refresh);
+  $$('[data-action="logout"]').forEach((b) => b.addEventListener('click', async () => {
+    closeMobileMore();
+    await fetch('/api/auth/logout', { method: 'POST' });
+    showLogin();
+  }));
+  $$('[data-action="refresh"]').forEach((b) => b.addEventListener('click', () => {
+    closeMobileMore();
+    refresh();
+  }));
 
   $('#btn-toggle-odo').addEventListener('click', () => { $('#base-odo-form').hidden = !$('#base-odo-form').hidden; });
   $('#base-odo-form').addEventListener('submit', async (e) => {
