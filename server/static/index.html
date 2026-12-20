@@ -10,7 +10,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="BRVD" />
   <title>BRVD — Graphite Automotive Web Console</title>
-  <link rel="stylesheet" href="/static/styles.css?v=12" />
+  <link rel="stylesheet" href="/static/styles.css?v=14" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
 </head>
 <body>
@@ -441,15 +441,15 @@
                 <div id="trip-cal-filter-info" class="flex-row text-xs gfx-muted gfx-num"></div>
               </div>
             </article>
-            <div class="grid-3">
-              <div class="span-2 stack-sm">
+            <div class="grid-3" style="align-items:start;">
+              <div class="stack-sm">
                 <div class="flex-between">
                   <h3 class="gfx-micro-label">Chuyến đi gần đây</h3>
                   <span id="trip-list-meta" class="text-xs gfx-muted gfx-num"></span>
                 </div>
                 <div id="trip-list" class="stack-sm"></div>
               </div>
-              <aside id="trip-detail" class="gfx-card hide-below-lg sticky-lg stack-md" aria-label="Chi tiết chuyến đi"></aside>
+              <aside id="trip-detail" class="gfx-card gfx-card-hero span-2 hide-below-lg sticky-lg stack-md" aria-label="Chi tiết chuyến đi"></aside>
             </div>
           </div>
         </section>
@@ -1031,6 +1031,6 @@
   </dialog>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-  <script src="/static/app.js?v=14"></script>
+  <script src="/static/app.js?v=16"></script>
 </body>
 </html>

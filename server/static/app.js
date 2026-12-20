@@ -73,9 +73,9 @@
   const metaThemeColor = $('meta[name="theme-color"]');
   const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
   function syncThemeColor(mode) {
-    if (!metaThemeColor) return;
     const isDark = mode === 'dark' || (mode === 'auto' && darkQuery.matches);
-    metaThemeColor.setAttribute('content', isDark ? '#060f17' : '#e7eef2');
+    if (metaThemeColor) metaThemeColor.setAttribute('content', isDark ? '#060f17' : '#e7eef2');
+    $$('.trip-map-box').forEach((el) => el.classList.toggle('is-dark', isDark));
   }
   function setTheme(mode) {
     metaTheme.setAttribute('content', mode === 'auto' ? 'light dark' : mode);
@@ -606,17 +606,23 @@
     const m = tripMetrics(t);
     $('#trip-detail').innerHTML = `
       <div class="flex-between divider-bottom">
-        <div><p class="gfx-micro-label">Chuyến #${t.id}</p><h3 class="text-base font-extra">${esc(t.name || `Chuyến #${t.id}`)}</h3></div>
+        <div>
+          <p class="gfx-micro-label">Chuyến #${t.id} · ${esc(fmtLocalTime(t.recorded_at))}</p>
+          <h3 class="text-lg font-extra">${esc(t.name || `Chuyến #${t.id}`)}</h3>
+        </div>
         <button type="button" id="btn-edit-trip" class="gfx-btn">Sửa</button>
       </div>
-      <div class="grid-2 text-xs gfx-num">
-        <div class="gfx-surface"><span class="gfx-micro-label" style="display:block;">Quãng đường</span><strong>${fmt(m.km, 1)} km</strong></div>
-        <div class="gfx-surface"><span class="gfx-micro-label" style="display:block;">Tiêu hao</span><strong class="gfx-accent">${m.l100 !== null ? fmt(m.l100, 1) + ' L/100' : '--'}</strong></div>
-        <div class="gfx-surface"><span class="gfx-micro-label" style="display:block;">Thời gian</span><strong>${fmtDur(t.engine_s)}</strong></div>
-        <div class="gfx-surface"><span class="gfx-micro-label" style="display:block;">Đứng chờ</span><strong class="gfx-warn">${m.idlePct}%</strong></div>
+      <div class="grid-2 grid-sm-4 text-xs gfx-num">
+        <div class="gfx-surface"><span class="gfx-micro-label" style="display:block;">Quãng đường</span><strong class="text-lg">${fmt(m.km, 1)} <span class="gfx-unit">km</span></strong></div>
+        <div class="gfx-surface"><span class="gfx-micro-label" style="display:block;">Tiêu hao</span><strong class="text-lg gfx-accent">${m.l100 !== null ? fmt(m.l100, 1) + ' <span class="gfx-unit">L/100</span>' : '--'}</strong></div>
+        <div class="gfx-surface"><span class="gfx-micro-label" style="display:block;">Thời gian</span><strong class="text-lg">${fmtDur(t.engine_s)}</strong></div>
+        <div class="gfx-surface"><span class="gfx-micro-label" style="display:block;">Đứng chờ</span><strong class="text-lg gfx-warn">${m.idlePct}%</strong></div>
       </div>
       <div id="trip-detail-map-wrap" class="stack-sm"></div>
-      <p class="text-xs gfx-muted">RPM đỉnh: <strong class="gfx-num">${fmt(t.max_rpm)}</strong> · Coolant: <strong class="gfx-num">${(t.flags & 4) ? t.peak_coolant_c + '°C' : '--'}</strong></p>
+      <div class="flex-between divider-top text-xs gfx-muted">
+        <span>Tốc độ đỉnh: <strong class="gfx-num" style="color:var(--gfx-text);">${fmt(m.vmaxKmh, 0)} km/h</strong> · RPM đỉnh: <strong class="gfx-num" style="color:var(--gfx-text);">${fmt(t.max_rpm)}</strong> · Coolant: <strong class="gfx-num" style="color:var(--gfx-text);">${(t.flags & 4) ? t.peak_coolant_c + '°C' : '--'}</strong></span>
+        ${m.hasFuel ? `<span class="gfx-num">Ước tính: <strong style="color:var(--gfx-text);">${fmt(m.cost)} đ</strong> (${fmt(m.fuelL, 2)} L)</span>` : ''}
+      </div>
       <p class="text-xs">${esc(t.note || 'Chưa có ghi chú.')}</p>`;
     $('#btn-edit-trip')?.addEventListener('click', () => openTripDialog(t.id));
     renderTripTrackBox($('#trip-detail-map-wrap'), t.id, 'detail');
@@ -650,7 +656,7 @@
     }
     const pts = Array.isArray(track.points) ? track.points : [];
     const hasTrack = pts.length >= 2;
-    const isDark = metaTheme.getAttribute('content') !== 'light';
+    const isDark = (localStorage.getItem('brvd_theme') || 'dark') === 'dark' || ((localStorage.getItem('brvd_theme') || 'dark') === 'auto' && darkQuery.matches);
     const mapDomId = `trip-map-${mapKey}-${tripId}`;
 
     const headerHtml = `
@@ -663,7 +669,7 @@
         </div>
       </div>`;
     const bodyHtml = hasTrack
-      ? `<div id="${mapDomId}" class="trip-map-box" aria-label="Bản đồ lộ trình chuyến #${tripId}"></div>`
+      ? `<div id="${mapDomId}" class="trip-map-box${isDark ? ' is-dark' : ''}" aria-label="Bản đồ lộ trình chuyến #${tripId}"></div>`
       : `<div class="gfx-surface text-xs gfx-muted">Chưa có lộ trình GPS cho chuyến này. Cấu hình <strong>OwnTracks</strong> trong tab <em>Đồng bộ &amp; Log</em> rồi bấm <strong>Gán đoạn GPS</strong>.</div>`;
     container.innerHTML = `${headerHtml}${bodyHtml}<div id="trip-seg-wrap-${mapKey}" class="stack-sm" hidden></div>`;
 
@@ -673,11 +679,11 @@
         const latlngs = pts.map((p) => [p.lat, p.lon]);
         const map = window.L.map(mapEl, { scrollWheelZoom: false });
         leafletMaps[mapKey] = map;
-        const tileUrl = isDark
-          ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
-          : 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
-        window.L.tileLayer(tileUrl, { maxZoom: 19, attribution: '&copy; OSM' }).addTo(map);
-        const line = window.L.polyline(latlngs, { color: isDark ? '#19cbe7' : '#007c95', weight: 4, opacity: 0.92 }).addTo(map);
+        window.L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          maxZoom: 19,
+          attribution: '&copy; OpenStreetMap'
+        }).addTo(map);
+        const line = window.L.polyline(latlngs, { color: isDark ? '#19cbe7' : '#007c95', weight: 4, opacity: 0.94 }).addTo(map);
         window.L.circleMarker(latlngs[0], { radius: 6, color: '#22c55e', fillColor: '#22c55e', fillOpacity: 1 }).bindTooltip('Bắt đầu').addTo(map);
         window.L.circleMarker(latlngs[latlngs.length - 1], { radius: 6, color: '#ff6b6b', fillColor: '#ff6b6b', fillOpacity: 1 }).bindTooltip('Kết thúc').addTo(map);
         map.fitBounds(line.getBounds(), { padding: [20, 20] });
